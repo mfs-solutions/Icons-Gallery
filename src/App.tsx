@@ -1,0 +1,982 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState } from 'react';
+import JSZip from 'jszip';
+import { Download, Sparkles } from 'lucide-react';
+
+interface IconCandidate {
+  id: string;
+  name: string; // original keyword
+  iconName: string; // specific icon identifier
+  svgData?: string;
+  rawBase64?: string;
+  mimeType: string;
+  style: string;
+  provider: string;
+  status: 'success' | 'error';
+  error?: string;
+  processedUrl?: string;
+  selected: boolean;
+}
+
+interface KeywordGroup {
+  keyword: string;
+  icons: IconCandidate[];
+  visibleCount: number;
+  status: 'searching' | 'success' | 'error';
+  error?: string;
+}
+
+const ART_STYLES = [
+  { id: 'Colourful Flat Product Illustrations', label: 'Colourful Flat Product Illustrations' },
+  { id: 'Filled / Solid', label: 'Filled / Solid' },
+  { id: 'Colourful Flat', label: 'Colourful Flat' },
+  { id: '3D Illustrations', label: '3D Illustrations' },
+  { id: 'Animated', label: 'Animated' },
+  { id: 'Brand Logos', label: 'Brand Logos' },
+];
+
+const RESOLUTIONS = [
+  { value: 300, label: '300 × 300 px' },
+  { value: 512, label: '512 × 512 px' },
+  { value: 1000, label: '1000 × 1000 px' },
+];
+
+const BACKGROUNDS = [
+  { value: 'transparent', label: 'Transparent' },
+  { value: 'white', label: 'Solid White' },
+  { value: 'black', label: 'Solid Black' },
+];
+
+const FORMATS = [
+  { value: 'svg', label: 'SVG' },
+  { value: 'png', label: 'PNG' },
+  { value: 'webp', label: 'WEBP' },
+  { value: 'jpeg', label: 'JPEG' },
+];
+
+const SHOWCASE_ICONS = [
+  { name: 'Analytics Core', style: 'Colourful Flat', bg: 'bg-zinc-50', symbol: '📊' },
+  { name: 'Secure Vault', style: '3D Illustrations', bg: 'bg-zinc-50', symbol: '🛡️' },
+  { name: 'Cloud Sync', style: 'Filled / Solid', bg: 'bg-zinc-50', symbol: '☁️' },
+  { name: 'Metrics Hub', style: 'Colourful Flat', bg: 'bg-zinc-50', symbol: '📈' },
+  { name: 'System Core', style: 'Animated', bg: 'bg-zinc-50', symbol: '⚙️' },
+  { name: 'Access Node', style: 'Brand Logos', bg: 'bg-zinc-50', symbol: '👤' },
+];
+
+export default function App() {
+  const [currentView, setCurrentView] = useState<'home' | 'generator'>('home');
+  const [inputNames, setInputNames] = useState<string>('Home, Smartphones, Mobile, Laptops, Settings');
+  const [selectedStyle, setSelectedStyle] = useState<string>('Colourful Flat Product Illustrations');
+  const [dimension, setDimension] = useState<number>(512);
+  const [background, setBackground] = useState<'transparent' | 'white' | 'black'>('transparent');
+  const [format, setFormat] = useState<'png' | 'webp' | 'jpeg' | 'svg'>('png');
+  
+  const [keywordGroups, setKeywordGroups] = useState<KeywordGroup[]>([]);
+  const [isGenerating, setIsGenerating] = useState<boolean>(false);
+  const [progressText, setProgressText] = useState<string>('');
+
+  const processAsset = (
+    source: { svg?: string; base64?: string; mime?: string; type: 'svg' | 'raster' },
+    dim: number,
+    bg: string,
+    fmt: string
+  ): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      if (source.type === 'svg' && source.svg && fmt === 'svg') {
+        const blob = new Blob([source.svg], { type: 'image/svg+xml' });
+        resolve(URL.createObjectURL(blob));
+        return;
+      }
+
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = dim;
+        canvas.height = dim;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Could not get canvas context'));
+          return;
+        }
+
+        if (bg === 'white') {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, dim, dim);
+        } else if (bg === 'black') {
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(0, 0, dim, dim);
+        } else {
+          ctx.clearRect(0, 0, dim, dim);
+        }
+
+        const padding = dim * 0.08;
+        const targetSize = dim - (padding * 2);
+        
+        let w = img.width || 512;
+        let h = img.height || 512;
+        let scale = Math.min(targetSize / w, targetSize / h);
+        let drawW = w * scale;
+        let drawH = h * scale;
+        let drawX = (dim - drawW) / 2;
+        let drawY = (dim - drawH) / 2;
+
+        ctx.drawImage(img, drawX, drawY, drawW, drawH);
+
+        let mimeTypeExport = 'image/png';
+        if (fmt === 'webp') mimeTypeExport = 'image/webp';
+        if (fmt === 'jpeg') {
+          if (bg === 'transparent') {
+            const canvasJpg = document.createElement('canvas');
+            canvasJpg.width = dim;
+            canvasJpg.height = dim;
+            const jCtx = canvasJpg.getContext('2d');
+            if (jCtx) {
+              jCtx.fillStyle = '#FFFFFF';
+              jCtx.fillRect(0, 0, dim, dim);
+              jCtx.drawImage(canvas, 0, 0);
+              resolve(canvasJpg.toDataURL('image/jpeg', 0.95));
+              return;
+            }
+          }
+          mimeTypeExport = 'image/jpeg';
+        }
+
+        resolve(canvas.toDataURL(mimeTypeExport, 0.95));
+      };
+      img.onerror = (err) => reject(err);
+
+      if (source.type === 'svg' && source.svg) {
+        const svgBlob = new Blob([source.svg], { type: 'image/svg+xml;charset=utf-8' });
+        img.src = URL.createObjectURL(svgBlob);
+      } else if (source.base64 && source.mime) {
+        img.src = `data:${source.mime};base64,${source.base64}`;
+      } else {
+        reject(new Error('Invalid source data'));
+      }
+    });
+  };
+
+  // Normal Library-based Generation (NEVER calls AI)
+  const handleGenerateLibraries = async () => {
+    const rawList = inputNames
+      .split(/[\n,]+/)
+      .map(s => s.trim())
+      .filter(Boolean);
+
+    const uniqueKeywords = Array.from(new Set(rawList));
+
+    if (uniqueKeywords.length === 0) {
+      alert('Please enter at least one keyword.');
+      return;
+    }
+
+    if (uniqueKeywords.length > 25) {
+      alert('Maximum limit is 25 unique keywords.');
+      return;
+    }
+
+    setIsGenerating(true);
+    
+    const initialGroups: KeywordGroup[] = uniqueKeywords.map(kw => ({
+      keyword: kw,
+      icons: [],
+      visibleCount: 10,
+      status: 'searching'
+    }));
+    setKeywordGroups(initialGroups);
+
+    for (let i = 0; i < uniqueKeywords.length; i++) {
+      const kw = uniqueKeywords[i];
+      setProgressText(`Searching libraries for keyword ${i + 1} of ${uniqueKeywords.length}: "${kw}"...`);
+
+      if (i > 0) {
+        await new Promise(r => setTimeout(r, 800));
+      }
+
+      try {
+        const res = await fetch('/api/search-libraries', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: kw, artStyle: selectedStyle })
+        });
+        const data = await res.json();
+
+        let iconCandidates: IconCandidate[] = [];
+
+        if (res.ok && data.success && data.found && data.results) {
+          for (const resItem of data.results) {
+            const processedUrl = await processAsset(
+              { type: 'svg', svg: resItem.svg },
+              dimension,
+              background,
+              format
+            );
+            iconCandidates.push({
+              id: `${kw}-${resItem.id}-${Date.now()}`,
+              name: kw,
+              iconName: resItem.iconName,
+              svgData: resItem.svg,
+              mimeType: format === 'svg' ? 'image/svg+xml' : 'image/png',
+              style: selectedStyle,
+              provider: resItem.provider,
+              status: 'success',
+              processedUrl,
+              selected: false
+            });
+          }
+        }
+
+        setKeywordGroups(prev => prev.map(g => {
+          if (g.keyword === kw) {
+            return {
+              ...g,
+              icons: iconCandidates,
+              status: iconCandidates.length > 0 ? 'success' : 'error',
+              error: iconCandidates.length === 0 ? 'No library icons found for this keyword.' : undefined
+            };
+          }
+          return g;
+        }));
+
+      } catch (err: any) {
+        setKeywordGroups(prev => prev.map(g => {
+          if (g.keyword === kw) {
+            return {
+              ...g,
+              status: 'error',
+              error: err.message || 'Library search failed'
+            };
+          }
+          return g;
+        }));
+      }
+    }
+
+    setIsGenerating(false);
+    setProgressText('');
+  };
+
+  // Explicit Google AI Generation (ONLY triggered by "Generate Using AI" button)
+  const handleGenerateAI = async () => {
+    const rawList = inputNames
+      .split(/[\n,]+/)
+      .map(s => s.trim())
+      .filter(Boolean);
+
+    const uniqueKeywords = Array.from(new Set(rawList));
+
+    if (uniqueKeywords.length === 0) {
+      alert('Please enter at least one keyword.');
+      return;
+    }
+
+    if (uniqueKeywords.length > 25) {
+      alert('Maximum limit is 25 unique keywords.');
+      return;
+    }
+
+    setIsGenerating(true);
+    
+    const initialGroups: KeywordGroup[] = uniqueKeywords.map(kw => ({
+      keyword: kw,
+      icons: [],
+      visibleCount: 10,
+      status: 'searching'
+    }));
+    setKeywordGroups(initialGroups);
+
+    for (let i = 0; i < uniqueKeywords.length; i++) {
+      const kw = uniqueKeywords[i];
+      setProgressText(`Generating AI artwork ${i + 1} of ${uniqueKeywords.length}: "${kw}"...`);
+
+      if (i > 0) {
+        await new Promise(r => setTimeout(r, 1200));
+      }
+
+      try {
+        const res = await fetch('/api/generate-ai-icon', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: kw, style: selectedStyle })
+        });
+        const data = await res.json();
+
+        let iconCandidates: IconCandidate[] = [];
+
+        if (res.ok && data.success) {
+          const processedUrl = await processAsset(
+            { type: 'raster', base64: data.base64, mime: data.mimeType },
+            dimension,
+            background,
+            format
+          );
+          iconCandidates.push({
+            id: `${kw}-ai-${Date.now()}`,
+            name: kw,
+            iconName: `${kw} (AI Art)`,
+            rawBase64: data.base64,
+            mimeType: data.mimeType,
+            style: selectedStyle,
+            provider: 'gemini',
+            status: 'success',
+            processedUrl,
+            selected: false
+          });
+        }
+
+        setKeywordGroups(prev => prev.map(g => {
+          if (g.keyword === kw) {
+            return {
+              ...g,
+              icons: iconCandidates,
+              status: iconCandidates.length > 0 ? 'success' : 'error',
+              error: iconCandidates.length === 0 ? 'AI generation failed.' : undefined
+            };
+          }
+          return g;
+        }));
+
+      } catch (err: any) {
+        setKeywordGroups(prev => prev.map(g => {
+          if (g.keyword === kw) {
+            return {
+              ...g,
+              status: 'error',
+              error: err.message || 'AI generation failed'
+            };
+          }
+          return g;
+        }));
+      }
+    }
+
+    setIsGenerating(false);
+    setProgressText('');
+  };
+
+  const handleRecomputeAll = async () => {
+    if (keywordGroups.length === 0) return;
+    const updatedGroups = [...keywordGroups];
+    for (let g of updatedGroups) {
+      for (let icon of g.icons) {
+        if (icon.status === 'success') {
+          try {
+            let processedUrl = '';
+            if (icon.provider !== 'gemini' && icon.svgData) {
+              processedUrl = await processAsset({ type: 'svg', svg: icon.svgData }, dimension, background, format);
+            } else if (icon.rawBase64) {
+              processedUrl = await processAsset({ type: 'raster', base64: icon.rawBase64, mime: icon.mimeType }, dimension, background, format);
+            }
+            if (processedUrl) {
+              icon.processedUrl = processedUrl;
+              icon.mimeType = format === 'svg' ? 'image/svg+xml' : icon.mimeType;
+            }
+          } catch (e) {
+            console.error('Recompute error:', e);
+          }
+        }
+      }
+    }
+    setKeywordGroups(updatedGroups);
+  };
+
+  React.useEffect(() => {
+    if (keywordGroups.some(g => g.status === 'success')) {
+      handleRecomputeAll();
+    }
+  }, [dimension, background, format]);
+
+  const toggleIconSelection = (iconId: string) => {
+    setKeywordGroups(prev => prev.map(g => ({
+      ...g,
+      icons: g.icons.map(icon => icon.id === iconId ? { ...icon, selected: !icon.selected } : icon)
+    })));
+  };
+
+  const toggleGroupSelection = (keyword: string, selectAll: boolean) => {
+    setKeywordGroups(prev => prev.map(g => {
+      if (g.keyword === keyword) {
+        return {
+          ...g,
+          icons: g.icons.map(icon => ({ ...icon, selected: selectAll }))
+        };
+      }
+      return g;
+    }));
+  };
+
+  const selectAllAcrossAll = (selectAll: boolean) => {
+    setKeywordGroups(prev => prev.map(g => ({
+      ...g,
+      icons: g.icons.map(icon => ({ ...icon, selected: selectAll }))
+    })));
+  };
+
+  const handleDownloadSingle = (icon: IconCandidate) => {
+    if (!icon.processedUrl) return;
+    const link = document.createElement('a');
+    link.href = icon.processedUrl;
+    const cleanName = icon.iconName.toLowerCase().replace(/[^a-z0-9]/g, '_');
+    const ext = format === 'svg' ? 'svg' : format;
+    link.download = `${cleanName}_${dimension}x${dimension}.${ext}`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleDownloadSelectedZip = async () => {
+    const zip = new JSZip();
+    let selectedCount = 0;
+
+    keywordGroups.forEach(g => {
+      const groupFolder = zip.folder(g.keyword.toLowerCase().replace(/[^a-z0-9]/g, '_'));
+      g.icons.forEach(icon => {
+        if (icon.selected && icon.status === 'success' && icon.processedUrl) {
+          selectedCount++;
+          const cleanName = icon.iconName.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'icon';
+          const ext = format === 'svg' ? 'svg' : format;
+          if (icon.provider !== 'gemini' && icon.svgData && format === 'svg') {
+            groupFolder?.file(`${cleanName}.${ext}`, icon.svgData);
+          } else {
+            const base64Data = icon.processedUrl.split(',')[1];
+            if (base64Data) {
+              groupFolder?.file(`${cleanName}_${dimension}x${dimension}.${ext}`, base64Data, { base64: true });
+            }
+          }
+        }
+      });
+    });
+
+    if (selectedCount === 0) {
+      alert('Please select at least one icon to download.');
+      return;
+    }
+
+    const content = await zip.generateAsync({ type: 'blob' });
+    const url = URL.createObjectURL(content);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `selected_icons_export_${dimension}x${dimension}.${format}.zip`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadAllZip = async () => {
+    const zip = new JSZip();
+    let successCount = 0;
+
+    keywordGroups.forEach(g => {
+      const groupFolder = zip.folder(g.keyword.toLowerCase().replace(/[^a-z0-9]/g, '_'));
+      g.icons.forEach(icon => {
+        if (icon.status === 'success' && icon.processedUrl) {
+          successCount++;
+          const cleanName = icon.iconName.toLowerCase().replace(/[^a-z0-9]/g, '_') || 'icon';
+          const ext = format === 'svg' ? 'svg' : format;
+          if (icon.provider !== 'gemini' && icon.svgData && format === 'svg') {
+            groupFolder?.file(`${cleanName}.${ext}`, icon.svgData);
+          } else {
+            const base64Data = icon.processedUrl.split(',')[1];
+            if (base64Data) {
+              groupFolder?.file(`${cleanName}_${dimension}x${dimension}.${ext}`, base64Data, { base64: true });
+            }
+          }
+        }
+      });
+    });
+
+    if (successCount === 0) {
+      alert('No successful icons available for download.');
+      return;
+    }
+
+    const content = await zip.generateAsync({ type: 'blob' });
+    const url = URL.createObjectURL(content);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `all_icons_export_${dimension}x${dimension}.${format}.zip`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const rawKeywordsList = inputNames
+    .split(/[\n,]+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+  const uniqueKeywordCount = Array.from(new Set(rawKeywordsList)).length;
+
+  const totalSelectedCount = keywordGroups.reduce((acc, g) => acc + g.icons.filter(i => i.selected).length, 0);
+
+  return (
+    <div className="min-h-screen bg-white text-zinc-900 flex flex-col font-sans selection:bg-blue-900 selection:text-white box-border">
+      
+      {/* Dark Blue Header */}
+      <header className="bg-blue-950 text-white px-8 py-3 flex items-center justify-between shadow-sm sticky top-0 z-50">
+        <div 
+          className="flex items-center gap-3 cursor-pointer"
+          onClick={() => setCurrentView('home')}
+        >
+          <div className="w-8 h-8 rounded-lg bg-blue-900 border border-blue-700 flex items-center justify-center font-bold text-xs tracking-tight text-white shadow-inner">
+            IG
+          </div>
+          <div>
+            <h1 className="font-semibold text-sm tracking-tight text-white leading-tight">Icons Gallery</h1>
+            <p className="text-[10px] text-blue-200 opacity-90 leading-tight">Professional Icon Studio</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-4">
+          <button
+            onClick={() => setCurrentView('generator')}
+            className="px-4 py-2 rounded-xl bg-white hover:bg-blue-50 text-blue-950 font-semibold text-xs tracking-wide transition-all shadow-sm"
+          >
+            Generate Icons
+          </button>
+        </div>
+      </header>
+
+      {/* Conditional View: Home vs Generator */}
+      {currentView === 'home' ? (
+        <div className="flex-1 flex flex-col">
+          {/* Hero Banner */}
+          <section className="relative overflow-hidden bg-gradient-to-b from-blue-950/5 via-white to-white py-20 lg:py-28 px-6 text-center border-b border-zinc-100">
+            <div className="max-w-5xl mx-auto space-y-6 relative z-10">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-blue-950 text-white text-[11px] font-semibold tracking-wider uppercase mb-2 shadow-sm">
+                Multi-Library Art Style Router & AI Suite
+              </div>
+              <h2 className="text-4xl sm:text-6xl font-black tracking-tight text-zinc-950 max-w-4xl mx-auto leading-tight">
+                Architecting Precision Icons for Modern Digital Products
+              </h2>
+              <p className="text-base sm:text-lg text-zinc-600 max-w-2xl mx-auto leading-relaxed">
+                Streamline your product design workflow with high-throughput batch generation across multiple libraries and explicit AI rendering.
+              </p>
+              <div className="pt-4 flex flex-wrap items-center justify-center gap-4">
+                <button
+                  onClick={() => setCurrentView('generator')}
+                  className="px-8 py-3.5 rounded-xl bg-blue-950 hover:bg-blue-900 text-white font-bold text-sm tracking-wide shadow-md transition-all"
+                >
+                  Launch Icon Generator
+                </button>
+                <a
+                  href="#features"
+                  className="px-8 py-3.5 rounded-xl bg-zinc-100 hover:bg-zinc-200 text-zinc-800 font-semibold text-sm tracking-wide transition-all border border-zinc-200/80"
+                >
+                  Explore Capabilities
+                </a>
+              </div>
+            </div>
+          </section>
+
+          {/* Features Section */}
+          <section id="features" className="max-w-7xl mx-auto px-6 py-20 w-full">
+            <div className="text-center max-w-3xl mx-auto mb-16 space-y-3">
+              <span className="text-xs font-bold uppercase tracking-widest text-blue-950">Multi-Library Router</span>
+              <h3 className="text-3xl sm:text-4xl font-extrabold text-zinc-950 tracking-tight">
+                Engineered for High-Performance Design Systems
+              </h3>
+              <p className="text-sm text-zinc-600">
+                Route queries across specialized art styles and trigger explicit AI generation when needed.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+              <div className="bg-white border border-zinc-200 rounded-2xl p-8 space-y-4 shadow-sm hover:border-blue-950/30 transition-all">
+                <div className="w-12 h-12 rounded-xl bg-blue-950 text-white font-bold flex items-center justify-center text-sm shadow-sm">01</div>
+                <h4 className="text-lg font-bold text-zinc-900">Multi-Library Art Style Router</h4>
+                <p className="text-sm text-zinc-600 leading-relaxed">
+                  Support for Colourful Flat, Filled / Solid, 3D Illustrations, Animated, and Brand Logos via integrated library adapters.
+                </p>
+              </div>
+              <div className="bg-white border border-zinc-200 rounded-2xl p-8 space-y-4 shadow-sm hover:border-blue-950/30 transition-all">
+                <div className="w-12 h-12 rounded-xl bg-blue-950 text-white font-bold flex items-center justify-center text-sm shadow-sm">02</div>
+                <h4 className="text-lg font-bold text-zinc-900">Explicit Google AI Generation</h4>
+                <p className="text-sm text-zinc-600 leading-relaxed">
+                  Libraries never trigger AI automatically. Use the dedicated "Generate Using AI" button for original AI asset rendering.
+                </p>
+              </div>
+              <div className="bg-white border border-zinc-200 rounded-2xl p-8 space-y-4 shadow-sm hover:border-blue-950/30 transition-all">
+                <div className="w-12 h-12 rounded-xl bg-blue-950 text-white font-bold flex items-center justify-center text-sm shadow-sm">03</div>
+                <h4 className="text-lg font-bold text-zinc-900">Enterprise Format Flexibility</h4>
+                <p className="text-sm text-zinc-600 leading-relaxed">
+                  Configure transparent, pure white, or solid black backgrounds with instant conversion to SVG, PNG, WEBP, or JPEG formats.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* Showcase Section */}
+          <section className="max-w-7xl mx-auto px-6 py-16 w-full bg-zinc-50/50 border-y border-zinc-100">
+            <div className="text-center mb-12">
+              <span className="text-xs font-bold uppercase tracking-widest text-blue-950">Asset Gallery</span>
+              <h3 className="text-2xl sm:text-3xl font-bold text-zinc-950 mt-1">Production-Ready Geometry</h3>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+              {SHOWCASE_ICONS.map((item, idx) => (
+                <div key={idx} className={`${item.bg} border border-zinc-200 rounded-2xl p-6 flex flex-col items-center text-center space-y-3 shadow-sm`}>
+                  <div className="text-3xl my-2">{item.symbol}</div>
+                  <div className="text-xs font-bold text-zinc-800">{item.name}</div>
+                  <div className="text-[10px] font-semibold text-zinc-500">{item.style}</div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Footer */}
+          <footer className="bg-zinc-950 text-zinc-400 py-16 px-6 mt-auto border-t border-zinc-900">
+            <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-4 gap-10 mb-12">
+              <div className="space-y-4">
+                <div className="font-bold text-white text-base tracking-tight">Icons Gallery</div>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Professional icon generation and batch export suite designed for elite engineering and product design teams worldwide.
+                </p>
+              </div>
+              <div className="space-y-3">
+                <div className="text-xs font-bold text-white uppercase tracking-wider">Product</div>
+                <ul className="space-y-2 text-xs">
+                  <li className="cursor-pointer hover:text-white transition-colors" onClick={() => setCurrentView('generator')}>Icon Generator</li>
+                  <li className="cursor-pointer hover:text-white transition-colors" onClick={() => setCurrentView('home')}>Capabilities</li>
+                  <li className="cursor-pointer hover:text-white transition-colors" onClick={() => setCurrentView('generator')}>Batch Exporter</li>
+                </ul>
+              </div>
+              <div className="space-y-3">
+                <div className="text-xs font-bold text-white uppercase tracking-wider">About Us</div>
+                <ul className="space-y-2 text-xs">
+                  <li className="cursor-pointer hover:text-white transition-colors">Company Overview</li>
+                  <li className="cursor-pointer hover:text-white transition-colors">Design System</li>
+                  <li className="cursor-pointer hover:text-white transition-colors">Enterprise Contact</li>
+                </ul>
+              </div>
+              <div className="space-y-3">
+                <div className="text-xs font-bold text-white uppercase tracking-wider">Legal</div>
+                <ul className="space-y-2 text-xs">
+                  <li className="cursor-pointer hover:text-white transition-colors">Privacy Policy</li>
+                  <li className="cursor-pointer hover:text-white transition-colors">Terms of Service</li>
+                  <li className="cursor-pointer hover:text-white transition-colors">Commercial Licensing</li>
+                </ul>
+              </div>
+            </div>
+            <div className="max-w-7xl mx-auto pt-8 border-t border-zinc-900 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-zinc-500">
+              <div>Copyright © 2020-PRESENT ICONS GALLERY. All rights reserved.</div>
+              <div className="flex items-center gap-6">
+                <span>Secure SSL Encrypted</span>
+                <span>Global CDN Ready</span>
+              </div>
+            </div>
+          </footer>
+        </div>
+      ) : (
+        /* Generator Workspace */
+        <main className="flex-1 max-w-[1750px] w-full mx-auto p-4 lg:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 box-border">
+          
+          {/* Left Side Section */}
+          <div className="lg:col-span-3 flex flex-col space-y-6">
+            <div className="bg-white border border-zinc-200/90 rounded-2xl p-5 shadow-sm flex flex-col justify-between space-y-5">
+              
+              <div className="space-y-4">
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <label className="text-xs font-bold uppercase tracking-wider text-zinc-700">
+                      ICON NAMES (UP TO 25)
+                    </label>
+                    <span className={`text-xs font-semibold ${uniqueKeywordCount > 25 ? 'text-red-600' : 'text-zinc-500'}`}>
+                      {uniqueKeywordCount} / 25
+                    </span>
+                  </div>
+                  <textarea
+                    value={inputNames}
+                    onChange={(e) => setInputNames(e.target.value)}
+                    placeholder="Enter keywords separated by comma or new line..."
+                    rows={4}
+                    className="w-full bg-zinc-50 border border-zinc-200 rounded-xl p-3 text-sm text-zinc-900 placeholder-zinc-400 focus:outline-none focus:border-blue-950 focus:ring-1 focus:ring-blue-950 transition-all resize-none font-sans box-border"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-700 mb-1">
+                      Art Style
+                    </label>
+                    <select
+                      value={selectedStyle}
+                      onChange={(e) => setSelectedStyle(e.target.value)}
+                      className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-2 text-xs text-zinc-900 focus:outline-none focus:border-blue-950 transition-all font-medium box-border"
+                    >
+                      {ART_STYLES.map(s => (
+                        <option key={s.id} value={s.id}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-700 mb-1">
+                      Resolution
+                    </label>
+                    <select
+                      value={dimension}
+                      onChange={(e) => setDimension(Number(e.target.value))}
+                      className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-2 text-xs text-zinc-900 focus:outline-none focus:border-blue-950 transition-all font-medium box-border"
+                    >
+                      {RESOLUTIONS.map(r => (
+                        <option key={r.value} value={r.value}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-700 mb-1">
+                      Background
+                    </label>
+                    <select
+                      value={background}
+                      onChange={(e) => setBackground(e.target.value as any)}
+                      className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-2 text-xs text-zinc-900 focus:outline-none focus:border-blue-950 transition-all font-medium box-border"
+                    >
+                      {BACKGROUNDS.map(b => (
+                        <option key={b.value} value={b.value}>
+                          {b.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-700 mb-1">
+                      Format
+                    </label>
+                    <select
+                      value={format}
+                      onChange={(e) => setFormat(e.target.value as any)}
+                      className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-2 text-xs text-zinc-900 focus:outline-none focus:border-blue-950 transition-all font-medium uppercase box-border"
+                    >
+                      {FORMATS.map(f => (
+                        <option key={f.value} value={f.value}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-2">
+                {/* Normal Library Search Button */}
+                <button
+                  onClick={handleGenerateLibraries}
+                  disabled={isGenerating || uniqueKeywordCount === 0 || uniqueKeywordCount > 25}
+                  className="w-full py-3 px-4 rounded-xl bg-blue-950 hover:bg-blue-900 text-white font-semibold text-xs transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center box-border"
+                >
+                  {isGenerating ? (
+                    <span>Searching Libraries...</span>
+                  ) : (
+                    <span>Send & Generate</span>
+                  )}
+                </button>
+
+                {/* Explicit Google AI Generation Button */}
+                <button
+                  onClick={handleGenerateAI}
+                  disabled={isGenerating || uniqueKeywordCount === 0 || uniqueKeywordCount > 25}
+                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:opacity-95 text-white font-semibold text-xs transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 box-border"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Generate Using AI</span>
+                </button>
+
+                {isGenerating && progressText && (
+                  <div className="mt-3 p-2.5 bg-blue-50 border border-blue-100 rounded-xl text-[11px] font-medium text-blue-900 text-center animate-pulse box-border">
+                    {progressText}
+                  </div>
+                )}
+              </div>
+
+            </div>
+          </div>
+
+          {/* Right Side Section: Preview & Downloads (10 per row, compact 50% smaller cards) */}
+          <div className="lg:col-span-9 flex flex-col space-y-4 min-w-0 box-border">
+            <div className="bg-white border border-zinc-200/90 rounded-2xl p-5 shadow-sm flex-1 flex flex-col min-w-0 box-border">
+              
+              {/* Header & Global Bulk Actions */}
+              <div className="flex flex-wrap items-center justify-between pb-3 border-b border-zinc-100 gap-3">
+                <div className="flex items-center gap-3">
+                  <span className="text-xs font-bold uppercase tracking-wider text-zinc-800">
+                    {totalSelectedCount > 0 ? `${totalSelectedCount} icons selected` : 'No icons selected'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {keywordGroups.length > 0 && (
+                    <>
+                      <button
+                        onClick={() => selectAllAcrossAll(true)}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-[11px] font-semibold transition-all"
+                      >
+                        Select All
+                      </button>
+                      <button
+                        onClick={() => selectAllAcrossAll(false)}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-[11px] font-semibold transition-all"
+                      >
+                        Clear Selection
+                      </button>
+                      <button
+                        onClick={handleDownloadSelectedZip}
+                        disabled={totalSelectedCount === 0}
+                        className="px-3 py-1.5 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-[11px] font-semibold transition-all shadow-sm disabled:opacity-40"
+                      >
+                        Download Selected ZIP ({totalSelectedCount})
+                      </button>
+                      <button
+                        onClick={handleDownloadAllZip}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white text-[11px] font-semibold transition-all"
+                      >
+                        Download All
+                      </button>
+                      <button
+                        onClick={() => setKeywordGroups([])}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-[11px] font-semibold transition-all"
+                      >
+                        Reset
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Keyword Groups Container (Tight spacing, 10 per row) */}
+              {keywordGroups.length === 0 ? (
+                <div className="flex-1 flex flex-col items-center justify-center p-12 text-center my-auto min-h-[420px]">
+                  <div className="text-sm font-medium text-zinc-400">
+                    No keyword groups generated yet. Enter keywords (up to 25) and click Send & Generate or Generate Using AI.
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-6 pt-3 max-h-[750px] overflow-y-auto pr-1 min-w-0 box-border">
+                  {keywordGroups.map((group) => {
+                    const visibleIcons = group.icons.slice(0, group.visibleCount);
+                    const hasMore = group.visibleCount < group.icons.length;
+                    const groupSelectedCount = group.icons.filter(i => i.selected).length;
+
+                    return (
+                      <div key={group.keyword} className="border-b border-zinc-100 pb-4 last:border-b-0 min-w-0 box-border">
+                        
+                        {/* Section Header */}
+                        <div className="flex flex-wrap items-center justify-between mb-2 gap-2">
+                          <div className="flex items-center gap-2">
+                            <h3 className="text-xs font-black text-zinc-950 uppercase tracking-wider">
+                              {group.keyword}
+                            </h3>
+                            <span className="text-[10px] font-medium text-zinc-400">
+                              ({group.icons.length})
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={() => toggleGroupSelection(group.keyword, groupSelectedCount < group.icons.length)}
+                              className="text-[10px] font-semibold text-blue-950 hover:underline"
+                            >
+                              {groupSelectedCount === group.icons.length ? 'Deselect Section' : 'Select Section'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {group.status === 'searching' && (
+                          <div className="p-6 text-center text-xs font-medium text-blue-950 animate-pulse">
+                            Processing icons for "{group.keyword}"...
+                          </div>
+                        )}
+
+                        {group.status === 'error' && (
+                          <div className="p-3 bg-red-50 border border-red-100 rounded-lg text-xs text-red-600 font-medium">
+                            {group.error || 'Failed to retrieve icons.'}
+                          </div>
+                        )}
+
+                        {group.status === 'success' && (
+                          <>
+                            {/* 10 columns grid per row for compact 50% smaller cards */}
+                            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-10 gap-2.5 min-w-0 box-border">
+                              {visibleIcons.map((icon) => (
+                                <div
+                                  key={icon.id}
+                                  className={`bg-zinc-50/90 border rounded-lg p-2 flex flex-col justify-between transition-all hover:shadow-sm min-w-0 box-border ${icon.selected ? 'border-blue-950 bg-blue-50/40 ring-1 ring-blue-950' : 'border-zinc-200'}`}
+                                >
+                                  <div className="flex items-center justify-between mb-1 min-w-0">
+                                    <span className="text-[9px] font-bold text-zinc-700 truncate min-w-0 flex-1" title={icon.iconName}>
+                                      {icon.iconName}
+                                    </span>
+                                    <input
+                                      type="checkbox"
+                                      checked={icon.selected}
+                                      onChange={() => toggleIconSelection(icon.id)}
+                                      className="w-3 h-3 rounded border-zinc-300 text-blue-950 focus:ring-blue-950 cursor-pointer ml-1 flex-shrink-0"
+                                    />
+                                  </div>
+
+                                  <div className={`w-full aspect-square rounded flex items-center justify-center relative overflow-hidden my-0.5 border border-zinc-200/60 box-border ${background === 'transparent' ? 'bg-[linear-gradient(45deg,#e4e4e7_25%,transparent_25%),linear-gradient(-45deg,#e4e4e7_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#e4e4e7_75%),linear-gradient(-45deg,transparent_75%,#e4e4e7_75%)] bg-[size:8px_8px] bg-[position:0_0,0_4px,4px_-4px,-4px_0px] bg-white' : background === 'white' ? 'bg-white' : 'bg-black'}`}>
+                                    {icon.processedUrl ? (
+                                      <img
+                                        src={icon.processedUrl}
+                                        alt={icon.iconName}
+                                        className="w-4/5 h-4/5 object-contain drop-shadow-sm"
+                                      />
+                                    ) : (
+                                      <span className="text-[9px] text-zinc-400">...</span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center justify-between pt-1 border-t border-zinc-200/60 mt-0.5 min-w-0">
+                                    <span className="text-[9px] font-medium text-zinc-400 uppercase truncate">
+                                      {format}
+                                    </span>
+                                    <button
+                                      onClick={() => handleDownloadSingle(icon)}
+                                      title="Download icon"
+                                      className="p-1 rounded bg-blue-950 hover:bg-blue-900 text-white transition-all shadow-sm flex-shrink-0 ml-1"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+
+                            {/* See More button for this section */}
+                            {hasMore && (
+                              <div className="mt-3 text-center">
+                                <button
+                                  onClick={() => setKeywordGroups(prev => prev.map(g => g.keyword === group.keyword ? { ...g, visibleCount: g.visibleCount + 10 } : g))}
+                                  className="px-4 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-800 text-[11px] font-bold transition-all border border-zinc-200 shadow-sm"
+                                >
+                                  See More ({group.icons.length - group.visibleCount} remaining)
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        )}
+
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+        </main>
+      )}
+    </div>
+  );
+}
