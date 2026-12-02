@@ -646,9 +646,7 @@ export default function App() {
           className="flex items-center gap-3 cursor-pointer"
           onClick={() => setCurrentView('home')}
         >
-          <div className="w-8 h-8 rounded-lg bg-blue-900 border border-blue-700 flex items-center justify-center font-bold text-xs tracking-tight text-white shadow-inner">
-            CW
-          </div>
+          <img src="/logo.png" alt="Codewix logo" className="w-8 h-8 object-contain" />
           <div>
             <h1 className="font-semibold text-sm tracking-tight text-white leading-tight">Codewix</h1>
             <p className="text-[10px] text-blue-200 opacity-90 leading-tight">Professional Icon Studio</p>
@@ -785,7 +783,10 @@ export default function App() {
           <footer className="bg-zinc-950 text-zinc-400 py-16 px-6 mt-auto border-t border-zinc-900">
             <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-4 gap-10 mb-12">
               <div className="space-y-4">
-                <div className="font-bold text-white text-base tracking-tight">Codewix</div>
+                <div className="flex items-center gap-2 font-bold text-white text-base tracking-tight">
+                  <img src="/logo.png" alt="" className="w-8 h-8 object-contain" />
+                  <span>Codewix</span>
+                </div>
                 <p className="text-xs text-zinc-400 leading-relaxed">
                   Professional icon generation and batch export suite designed for elite engineering and product design teams worldwide.
                 </p>

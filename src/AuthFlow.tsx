@@ -137,7 +137,7 @@ export default function AuthFlow({ view, navigate, onAuthenticated }: AuthFlowPr
           <ArrowLeft className="w-4 h-4" aria-hidden="true" /> Back to generator
         </button>
         <div className="bg-white border border-zinc-200 rounded-lg p-6 sm:p-8 shadow-sm">
-          <div className="w-10 h-10 rounded-md bg-blue-950 text-white flex items-center justify-center font-bold text-sm mb-6">CW</div>
+          <img src="/logo.png" alt="Codewix logo" className="w-10 h-10 object-contain mb-6" />
           <h2 className="text-2xl font-bold text-zinc-950">{title}</h2>
           <p className="mt-2 text-sm text-zinc-600">
             {view === 'verify-email' ? (email ? <>Enter the 6-digit code for <strong className="break-all">{email}</strong>.</> : 'Start again to request a code.') : view === 'new-password' ? 'Choose a new password.' : view === 'forgot-password' ? 'Enter your email address to continue.' : view === 'signup' ? 'Join Codewix.' : 'Welcome back to Codewix.'}
