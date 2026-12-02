@@ -8,6 +8,8 @@ import { isLibraryStyle, searchLibrary } from './librarySearch.ts';
 import { aiPrompt } from './aiPrompt.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import type { IconifyJSON } from '@iconify/types';
 
 dotenv.config();
 
@@ -43,7 +45,13 @@ app.post('/api/search-libraries', async (req, res) => {
     if (!isLibraryStyle(artStyle)) {
       return res.status(400).json({ error: 'Unsupported art style.' });
     }
-    const results = await searchLibrary(query, artStyle);
+    const results = await searchLibrary(query, artStyle, {
+      async getCollection(prefix) {
+        const catalogDir = process.env.ICONIFY_CATALOG_DIR;
+        if (!catalogDir) throw new Error('Set ICONIFY_CATALOG_DIR to the extracted @iconify/json package directory.');
+        return JSON.parse(await readFile(path.join(catalogDir, 'json', `${prefix}.json`), 'utf8')) as IconifyJSON;
+      },
+    });
     res.json({
       success: true,
       found: results.length > 0,

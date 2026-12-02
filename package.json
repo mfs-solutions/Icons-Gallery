@@ -16,6 +16,8 @@
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
+    "@iconify/types": "^2.0.0",
+    "@iconify/utils": "^3.1.7",
     "@tailwindcss/vite": "^4.3.3",
     "@types/jszip": "^3.4.0",
     "@vitejs/plugin-react": "^6.1.1",

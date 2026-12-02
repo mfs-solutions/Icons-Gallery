@@ -1,18 +1,21 @@
 import { GoogleGenAI } from '@google/genai/web';
 import { aiPrompt } from './aiPrompt.ts';
 import { isLibraryStyle, searchLibrary } from './librarySearch.ts';
-import { saveLibraryIcons, type IconBucket } from './iconStorage.ts';
+import type { IconifyJSON } from '@iconify/types';
 
 interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
-  ICONS: IconBucket;
-  DB: { prepare(query: string): { all<T>(): Promise<{ results: T[] }> } };
+  ICONS: { get(key: string): Promise<{ json<T>(): Promise<T> } | null> };
+  DB: { prepare(query: string): {
+    all<T>(): Promise<{ results: T[] }>;
+    bind(value: string): { first<T>(): Promise<T | null> };
+  } };
   GEMINI_API_KEY?: string;
   GEMINI_IMAGE_MODEL?: string;
 }
 
 export default {
-  async fetch(request: Request, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const pathname = new URL(request.url).pathname;
     if (!pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
     if (pathname === '/api/export-options') {
@@ -53,8 +56,15 @@ export default {
         return Response.json({ error: 'Unsupported art style.' }, { status: 400 });
       }
       try {
-        const results = await searchLibrary(query, artStyle);
-        if (results.length) ctx.waitUntil(saveLibraryIcons(env.ICONS, results));
+        const results = await searchLibrary(query, artStyle, {
+          async getCollection(prefix) {
+            const row = await env.DB.prepare('SELECT object_key FROM icon_collections WHERE prefix = ?').bind(prefix).first<{ object_key: string }>();
+            if (!row?.object_key) throw new Error(`Catalog index missing for ${prefix}`);
+            const object = await env.ICONS.get(row.object_key);
+            if (!object) throw new Error(`Catalog object missing for ${prefix}: ${row.object_key}`);
+            return object.json<IconifyJSON>();
+          },
+        });
         return Response.json({ success: true, found: results.length > 0, results });
       } catch (error) {
         console.error('Library search error:', error);

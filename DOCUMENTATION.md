@@ -42,12 +42,10 @@
 
 ### A. Library-Based Search ("Send & Generate")
 1. **Input Parsing**: Splits user keywords (comma or newline separated), trims whitespace, removes duplicates, and validates against the 25-keyword limit.
-2. **Style-based fetching**: Searches curated Iconify collections matching the chosen style: Streamline Plump and Kameleon for product illustrations; MDI and Font Awesome Solid for filled icons; Flat Color Icons and Streamline Color for flat icons; with icons Soft 3D for 3D; Material Line for animated icons; and Simple Icons and SVG Logos for brands.
+2. **Style-based fetching**: Looks up curated Iconify collections in the D1 index and reads their JSON from R2, without calling the Iconify API: Streamline Plump and Kameleon for product illustrations; MDI and Font Awesome Solid for filled icons; Flat Color Icons and Streamline Color for flat icons; with icons Soft 3D for 3D; Material Line for animated icons; and Simple Icons and SVG Logos for brands.
 3. **Matching and animation**: Only exact icon names are returned (case-insensitive, treating spaces, underscores, and hyphens as equivalent). No synonyms, prefixes, suffixes, or approximate matches are substituted. Animated results must also contain animation markup. Each keyword is processed independently and reports when there is no exact match.
 4. **Strict Isolation**: Library searches do not call Gemini AI. A transparent background cannot remove an existing background from an icon. Changing the style clears existing results.
-5. **Background storage**: The Cloudflare Worker saves each fetched original SVG in R2 at `icons/<library-id>.svg` after returning search results. A conditional create prevents overwrites and duplicate objects for the same library ID, including concurrent searches. The object records the library ID and style as metadata. Different library IDs are separate icons even if their artwork looks identical; exported sizes, formats, and backgrounds are generated in the browser and are not stored.
-
-Storage is best-effort: failures are logged and retried up to three times, and a later search can retry a failed save. Cloudflare may cancel background work after its execution limit, so this is not a guaranteed archive. Local Express development does not store library icons.
+5. **Storage**: Search reads the existing collection archive and does not create individual SVG copies. Existing `icons/<library-id>.svg` objects from the previous search implementation are not deleted and can overlap with the collection archive. Exported sizes, formats, and backgrounds are generated in the browser and are not stored.
 
 ### B. Explicit AI Generation ("Generate Using AI")
 1. **User Authorization**: Triggered **only** when the user explicitly clicks the distinct gradient **"Generate Using AI"** button.
@@ -58,7 +56,7 @@ Storage is best-effort: failures are logged and retried up to three times, and a
 
 ## 4. Cloudflare Workers Deployment
 
-The Worker serves the built frontend and the `/api/` endpoints together. Library search uses Iconify and does not require a Gemini key.
+The Worker serves the built frontend and the `/api/` endpoints together. Library search uses the imported Iconify catalog and does not require a Gemini key.
 
 1. In Cloudflare, activate R2 and create a private bucket named `icons-gallery-library` before deploying. R2 activation may require a billing setup; free usage is limited and usage above the free allowance can incur charges. The bucket name must match `wrangler.jsonc`.
 2. In Cloudflare, create a **Worker** connected to this repository and select the desired production branch.
@@ -68,9 +66,9 @@ The Worker serves the built frontend and the `/api/` endpoints together. Library
 
 The D1 database `icons-gallery-options` must exist and migrations must be applied before deploying: `npx wrangler d1 migrations apply icons-gallery-options --remote`. To initialize local Worker data, use the same command with `--local`. The Express development server uses an in-memory database seeded from the migration, independently of remote D1.
 
-The official `@iconify/json` catalog is stored as one JSON object per collection under `catalog/<version>/<prefix>.json` in R2; `icon_collections` in D1 indexes the collection names, source version, license and object key. Import an extracted official package with `node scripts/import-iconify.mjs <package-directory>` after authenticating Wrangler. The script skips unchanged indexed collections and can be rerun after an interrupted import. Iconify's collection data includes aliases and metadata. This archive is separate from the individually saved SVGs, and search continues to use the Iconify API; importing it does not automatically add styles or make all collections searchable in the app. Imported files may duplicate artwork also stored as individual SVGs. Check each collection's license and attribution requirements before redistribution.
+The official `@iconify/json` catalog is stored as one JSON object per collection under `catalog/<version>/<prefix>.json` in R2; `icon_collections` in D1 indexes the collection names, source version, license and object key. Import an extracted official package with `node scripts/import-iconify.mjs <package-directory>` after authenticating Wrangler. The script skips unchanged indexed collections and can be rerun after an interrupted import. Iconify's collection data includes aliases and metadata. Search uses the indexed archive, but importing collections does not automatically add styles or make all collections searchable in the app. Imported files may duplicate artwork also stored as individual SVGs from earlier searches or in other collections. Check each collection's license and attribution requirements before redistribution.
 
-For local Worker preview, run `npm run preview:cloudflare` after installing dependencies and applying the local migration. For local AI testing, put `GEMINI_API_KEY` in an untracked `.dev.vars` file. Do not commit credentials. Cloudflare's free plan has request and resource limits; deployment and provider availability are not guaranteed by the local build.
+For local Worker preview, run `npm run preview:cloudflare` after installing dependencies and applying the local migration; catalog searches additionally require the collection index and objects in local D1 and R2. To test against production resources, use `npx wrangler dev --remote` after building. For Express development, set `ICONIFY_CATALOG_DIR` to an extracted `@iconify/json` package directory; without it, library search reports an error. For local AI testing, put `GEMINI_API_KEY` in an untracked `.dev.vars` file. Do not commit credentials. Cloudflare's free plan has request and resource limits; deployment and provider availability are not guaranteed by the local build.
 
 ---
 

@@ -1,3 +1,6 @@
+import { getIconData, iconToHTML, iconToSVG } from '@iconify/utils';
+import type { IconifyJSON } from '@iconify/types';
+
 const STYLE_COLLECTIONS = {
   'Colourful Flat Product Illustrations': ['streamline-plump-color', 'streamline-kameleon-color'],
   'Filled / Solid': ['mdi', 'fa6-solid'],
@@ -13,10 +16,6 @@ export function isLibraryStyle(value: unknown): value is LibraryStyle {
   return typeof value === 'string' && Object.hasOwn(STYLE_COLLECTIONS, value);
 }
 
-interface SearchResponse {
-  icons: string[];
-}
-
 export interface LibraryResult {
   id: string;
   iconName: string;
@@ -25,40 +24,32 @@ export interface LibraryResult {
   style: LibraryStyle;
 }
 
-export async function searchLibrary(query: string, style: LibraryStyle, fetcher: typeof fetch = fetch): Promise<LibraryResult[]> {
-  const term = query.trim().toLowerCase();
-  const normalizedTerm = term.replace(/[\s_-]+/g, '-');
-  const allowedPrefixes: readonly string[] = STYLE_COLLECTIONS[style];
-  const identifiers = new Set<string>();
+export interface LibraryCatalog {
+  getCollection(prefix: string): Promise<IconifyJSON>;
+}
 
-  const url = new URL('https://api.iconify.design/search');
-  url.searchParams.set('query', term);
-  url.searchParams.set('prefixes', allowedPrefixes.join(','));
-  url.searchParams.set('limit', '999');
-  const response = await fetcher(url, { signal: AbortSignal.timeout(15000) });
-  if (!response.ok) throw new Error(`Iconify search failed (${response.status}).`);
-  const data: SearchResponse = await response.json();
-  if (!Array.isArray(data.icons)) throw new Error('Iconify returned an invalid search response.');
-  for (const identifier of data.icons) {
-    if (typeof identifier !== 'string') continue;
-    const match = /^([a-z0-9-]+):([a-z0-9-]+)$/.exec(identifier);
-    if (!match || !allowedPrefixes.includes(match[1])) continue;
-    if (match[2] !== normalizedTerm) continue;
-    if (style === 'Filled / Solid' && /(?:^|-)outline(?:-|$)/.test(match[2])) continue;
-    identifiers.add(identifier);
+export async function searchLibrary(query: string, style: LibraryStyle, catalog: LibraryCatalog): Promise<LibraryResult[]> {
+  const name = query.trim().toLowerCase().replace(/[\s_-]+/g, '-');
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) return [];
+  if (style === 'Filled / Solid' && /(?:^|-)outline(?:-|$)/.test(name)) return [];
+
+  const results: LibraryResult[] = [];
+  for (const prefix of STYLE_COLLECTIONS[style]) {
+    const collection = await catalog.getCollection(prefix);
+    if (collection.prefix !== prefix || !collection.icons || typeof collection.icons !== 'object') {
+      throw new Error(`Invalid catalog collection: ${prefix}`);
+    }
+    const entry = Object.hasOwn(collection.icons, name) ? collection.icons[name]
+      : collection.aliases && Object.hasOwn(collection.aliases, name) ? collection.aliases[name]
+      : undefined;
+    if (!entry || entry.hidden) continue;
+    const icon = getIconData(collection, name);
+    if (!icon || typeof icon.body !== 'string') throw new Error(`Invalid catalog icon: ${prefix}:${name}`);
+    const rendered = iconToSVG(icon, { width: 'auto', height: 'auto' });
+    const svg = iconToHTML(rendered.body, rendered.attributes);
+    if (style === 'Animated' && !/<(?:animate|animateTransform|animateMotion|set)(?:\s|>)/i.test(svg)) continue;
+    const identifier = `${prefix}:${name}`;
+    results.push({ id: `iconify-${identifier}`, iconName: identifier, provider: 'iconify', svg, style });
   }
-
-  const icons = Array.from(identifiers).slice(0, 35);
-  const results = await Promise.all(icons.map(async identifier => {
-    const [prefix, name] = identifier.split(':');
-    const response = await fetcher(`https://api.iconify.design/${prefix}/${name}.svg`, {
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!response.ok) throw new Error(`Iconify could not load ${identifier} (${response.status}).`);
-    const svg = await response.text();
-    if (!/<svg(?:\s|>)/i.test(svg)) throw new Error(`Iconify returned invalid SVG for ${identifier}.`);
-    if (style === 'Animated' && !/<(?:animate|animateTransform|animateMotion|set)(?:\s|>)/i.test(svg)) return null;
-    return { id: `iconify-${identifier}`, iconName: identifier, provider: 'iconify' as const, svg, style };
-  }));
-  return results.filter((result): result is LibraryResult => result !== null);
+  return results;
 }

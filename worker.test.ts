@@ -2,12 +2,23 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import worker from './worker.ts';
 
-const assets = {
-  async fetch() { return new Response('asset'); },
+const assets = { async fetch() { return new Response('asset'); } };
+const icons = {
+  async get(key: string) {
+    const prefix = key.replace('catalog/', '');
+    return { async json<T>(): Promise<T> {
+      return { prefix, icons: { home: { body: '<path/>' } } } as T;
+    } };
+  },
 };
-const icons = { async put() { return null; } };
-const context = { waitUntil(promise: Promise<unknown>) { void promise; } };
-const db = { prepare() { return { async all<T>() { return { results: [{ art_style: 'Animated', resolution: 0, background: 'original', format: 'svg' }] as T[] }; } }; } };
+const db = {
+  prepare() {
+    return {
+      async all<T>() { return { results: [{ art_style: 'Animated', resolution: 0, background: 'original', format: 'svg' }] as T[] }; },
+      bind(prefix: string) { return { async first<T>() { return { object_key: `catalog/${prefix}` } as T; } }; },
+    };
+  },
+};
 const env = { ASSETS: assets, ICONS: icons, DB: db };
 
 function request(path: string, body?: unknown) {
@@ -19,26 +30,20 @@ function request(path: string, body?: unknown) {
 }
 
 test('serves assets and rejects unknown or invalid API requests', async () => {
-  assert.equal(await (await worker.fetch(request('/'), env, context)).text(), 'asset');
-  assert.equal((await worker.fetch(request('/api/missing'), env, context)).status, 404);
-  assert.equal((await worker.fetch(request('/api/search-libraries'), env, context)).status, 405);
-  assert.equal((await worker.fetch(request('/api/search-libraries', { query: 'home', artStyle: 'invalid' }), env, context)).status, 400);
-  assert.equal((await worker.fetch(request('/api/search-libraries', {}), env, context)).status, 400);
+  assert.equal(await (await worker.fetch(request('/'), env)).text(), 'asset');
+  assert.equal((await worker.fetch(request('/api/missing'), env)).status, 404);
+  assert.equal((await worker.fetch(request('/api/search-libraries'), env)).status, 405);
+  assert.equal((await worker.fetch(request('/api/search-libraries', { query: 'home', artStyle: 'invalid' }), env)).status, 400);
+  assert.equal((await worker.fetch(request('/api/search-libraries', {}), env)).status, 400);
   const invalid = new Request('https://example.test/api/search-libraries', { method: 'POST', body: '{' });
-  assert.equal((await worker.fetch(invalid, env, context)).status, 400);
+  assert.equal((await worker.fetch(invalid, env)).status, 400);
 });
 
-test('search returns exact matches from the selected collection', async () => {
+test('search reads the D1 index and R2 collection without external requests', async () => {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async input => {
-    const url = new URL(input instanceof Request ? input.url : input.toString());
-    if (url.pathname === '/search') {
-      return Response.json({ icons: ['withicons-soft3d:home', 'withicons-soft3d:home-office'] });
-    }
-    return new Response('<svg><path/></svg>');
-  };
+  globalThis.fetch = async () => { throw new Error('Unexpected external request'); };
   try {
-    const response = await worker.fetch(request('/api/search-libraries', { query: 'home', artStyle: '3D Illustrations' }), env, context);
+    const response = await worker.fetch(request('/api/search-libraries', { query: 'home', artStyle: '3D Illustrations' }), env);
     const result = await response.json();
     assert.equal(response.status, 200);
     assert.deepEqual(result.results.map((icon: { iconName: string }) => icon.iconName), ['withicons-soft3d:home']);
@@ -47,8 +52,15 @@ test('search returns exact matches from the selected collection', async () => {
   }
 });
 
+test('missing catalog objects report an error rather than an empty result', async () => {
+  const response = await worker.fetch(request('/api/search-libraries', { query: 'home', artStyle: '3D Illustrations' }), {
+    ...env, ICONS: { async get() { return null; } },
+  });
+  assert.equal(response.status, 502);
+});
+
 test('AI requires a server-side secret and returns image data from Gemini', async () => {
-  const missing = await worker.fetch(request('/api/generate-ai-icon', { prompt: 'home' }), env, context);
+  const missing = await worker.fetch(request('/api/generate-ai-icon', { prompt: 'home' }), env);
   assert.equal(missing.status, 503);
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json({
@@ -56,11 +68,8 @@ test('AI requires a server-side secret and returns image data from Gemini', asyn
   });
   try {
     const response = await worker.fetch(request('/api/generate-ai-icon', { prompt: 'home', style: 'Filled / Solid' }), {
-      ASSETS: assets,
-      ICONS: icons,
-      DB: db,
-      GEMINI_API_KEY: 'test-key',
-    }, context);
+      ...env, GEMINI_API_KEY: 'test-key',
+    });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { success: true, provider: 'gemini', base64: 'aW1hZ2U=', mimeType: 'image/png' });
   } finally {
@@ -68,42 +77,11 @@ test('AI requires a server-side secret and returns image data from Gemini', asyn
   }
 });
 
-test('search returns without waiting for storage and schedules every result', async () => {
-  const originalFetch = globalThis.fetch;
-  const pending: Promise<unknown>[] = [];
-  let release: (() => void) | undefined;
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  const keys: string[] = [];
-  globalThis.fetch = async input => {
-    const url = new URL(input instanceof Request ? input.url : input.toString());
-    if (url.pathname === '/search') {
-      return Response.json({ icons: ['simple-icons:github', 'logos:github'] });
-    }
-    return new Response('<svg><path/></svg>');
-  };
-  try {
-    const response = await worker.fetch(request('/api/search-libraries', { query: 'github', artStyle: 'Brand Logos' }), {
-      ASSETS: assets,
-      DB: db,
-      ICONS: { async put(key) { keys.push(key); await gate; return null; } },
-    }, { waitUntil(promise) { pending.push(promise); } });
-    assert.equal(response.status, 200);
-    assert.equal((await response.json()).results.length, 2);
-    assert.deepEqual(keys.sort(), ['icons/logos:github.svg', 'icons/simple-icons:github.svg']);
-    assert.equal(pending.length, 1);
-    release?.();
-    await Promise.all(pending);
-  } finally {
-    release?.();
-    globalThis.fetch = originalFetch;
-  }
-});
-
 test('options endpoint reads the database and reports failures', async () => {
-  const response = await worker.fetch(request('/api/export-options'), env, context);
+  const response = await worker.fetch(request('/api/export-options'), env);
   assert.equal(response.status, 200);
   assert.deepEqual((await response.json()).options, [{ art_style: 'Animated', resolution: 0, background: 'original', format: 'svg' }]);
-  const failedDb = { prepare() { return { async all<T>(): Promise<{ results: T[] }> { throw new Error('D1 unavailable'); } }; } };
-  const failed = await worker.fetch(request('/api/export-options'), { ...env, DB: failedDb }, context);
+  const failedDb = { prepare() { return { ...db.prepare(), async all<T>(): Promise<{ results: T[] }> { throw new Error('D1 unavailable'); } }; } };
+  const failed = await worker.fetch(request('/api/export-options'), { ...env, DB: failedDb });
   assert.equal(failed.status, 503);
 });
