@@ -1,6 +1,20 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import worker from './worker.ts';
+import { AiGenerationGate } from './aiGenerationGate.ts';
+
+function makeGate() {
+  let value: unknown;
+  const gate = new AiGenerationGate({ storage: {
+    async transaction<T>(callback: (transaction: { get<U>(key: string): Promise<U | undefined>; put<U>(key: string, value: U): Promise<void> }) => Promise<T>) {
+      return callback({
+        async get<U>() { return value as U | undefined; },
+        async put<U>(_key: string, next: U) { value = next; },
+      });
+    },
+  } });
+  return { idFromName() { return 'global'; }, get() { return gate; } };
+}
 
 const assets = { async fetch() { return new Response('asset'); } };
 const icons = {
@@ -19,12 +33,12 @@ const db = {
     };
   },
 };
-const env = { ASSETS: assets, ICONS: icons, DB: db };
+const env = { ASSETS: assets, ICONS: icons, DB: db, AI_GENERATION_GATE: makeGate() };
 
 function request(path: string, body?: unknown) {
   return new Request(`https://example.test${path}`, body === undefined ? undefined : {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' },
     body: JSON.stringify(body),
   });
 }
@@ -59,6 +73,69 @@ test('missing catalog objects report an error rather than an empty result', asyn
   assert.equal(response.status, 502);
 });
 
+test('AI rejects multiple names and unknown fields before contacting providers', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('Unexpected provider request'); };
+  try {
+    for (const body of [
+      { prompt: 'cat, dog' },
+      { prompt: 'cat\ndog' },
+      { prompt: 'cat', count: 25 },
+      { prompt: ['cat', 'dog'] },
+    ]) {
+      const response = await worker.fetch(request('/api/generate-ai-icon', body), { ...env, GEMINI_API_KEY: 'test-key' });
+      assert.equal(response.status, 400);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('generation gate blocks concurrent requests and limits each client', async () => {
+  const gate = makeGate().get();
+  const send = (body: object) => gate.fetch(new Request('https://gate.internal/', { method: 'POST', body: JSON.stringify(body) }));
+  const first = await send({ action: 'acquire', client: '192.0.2.1' });
+  assert.equal(first.status, 200);
+  const { token } = await first.json() as { token: string };
+  assert.equal((await send({ action: 'acquire', client: '192.0.2.2' })).status, 429);
+  await send({ action: 'release', token: 'wrong-token' });
+  assert.equal((await send({ action: 'acquire', client: '192.0.2.2' })).status, 429);
+  await send({ action: 'release', token });
+  for (let count = 1; count < 10; count++) {
+    const response = await send({ action: 'acquire', client: '192.0.2.1' });
+    assert.equal(response.status, 200);
+    const lease = await response.json() as { token: string };
+    await send({ action: 'release', token: lease.token });
+  }
+  assert.equal((await send({ action: 'acquire', client: '192.0.2.1' })).status, 429);
+});
+
+test('AI fails closed without a security gate or trusted client IP', async () => {
+  const withoutGate = await worker.fetch(request('/api/generate-ai-icon', { prompt: 'home' }), { ...env, AI_GENERATION_GATE: undefined, GEMINI_API_KEY: 'test-key' });
+  assert.equal(withoutGate.status, 503);
+  const withoutIp = new Request('https://example.test/api/generate-ai-icon', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: 'home' }) });
+  assert.equal((await worker.fetch(withoutIp, { ...env, GEMINI_API_KEY: 'test-key' })).status, 503);
+});
+
+test('AI rejects oversized bodies and unsupported content types before providers', async () => {
+  const oversized = request('/api/generate-ai-icon', { prompt: 'x'.repeat(5000) });
+  assert.equal((await worker.fetch(oversized, { ...env, GEMINI_API_KEY: 'test-key' })).status, 413);
+  const wrongType = new Request('https://example.test/api/generate-ai-icon', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{}' });
+  assert.equal((await worker.fetch(wrongType, { ...env, GEMINI_API_KEY: 'test-key' })).status, 415);
+});
+
+test('generation gate applies a global hourly cap across clients', async () => {
+  const gate = makeGate().get();
+  const send = (body: object) => gate.fetch(new Request('https://gate.internal/', { method: 'POST', body: JSON.stringify(body) }));
+  for (let count = 0; count < 30; count++) {
+    const response = await send({ action: 'acquire', client: `192.0.2.${count}` });
+    assert.equal(response.status, 200);
+    const lease = await response.json() as { token: string };
+    await send({ action: 'release', token: lease.token });
+  }
+  assert.equal((await send({ action: 'acquire', client: '192.0.2.31' })).status, 429);
+});
+
 test('AI requires a server-side secret and returns image data from Gemini', async () => {
   const missing = await worker.fetch(request('/api/generate-ai-icon', { prompt: 'home' }), env);
   assert.equal(missing.status, 503);
@@ -72,6 +149,59 @@ test('AI requires a server-side secret and returns image data from Gemini', asyn
     });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { success: true, provider: 'gemini', base64: 'aW1hZ2U=', mimeType: 'image/png' });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('AI falls back to Leonardo when Gemini fails', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.includes('generativelanguage.googleapis.com')) return Response.json({ error: { message: 'unavailable' } }, { status: 503 });
+    if (url === 'https://cloud.leonardo.ai/api/rest/v1/generations' && init?.method === 'POST') {
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer leonardo-test-key');
+      return Response.json({ sdGenerationJob: { generationId: 'generation-123' } });
+    }
+    if (url === 'https://cloud.leonardo.ai/api/rest/v1/generations/generation-123') {
+      return Response.json({ generations_by_pk: { status: 'COMPLETE', generated_images: [{ url: 'https://cdn.leonardo.ai/image.png' }] } });
+    }
+    if (url === 'https://cdn.leonardo.ai/image.png') return new Response('image', { headers: { 'Content-Type': 'image/png' } });
+    throw new Error(`Unexpected request: ${url}`);
+  };
+  try {
+    const response = await worker.fetch(request('/api/generate-ai-icon', { prompt: 'home', style: 'Filled / Solid' }), {
+      ...env, GEMINI_API_KEY: 'gemini-test-key', LEONARDO_API_KEY: 'leonardo-test-key',
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { success: true, provider: 'leonardo', base64: 'aW1hZ2U=', mimeType: 'image/png' });
+    assert.equal(calls.length, 4);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('AI uses Leonardo without a Gemini key and reports provider failures', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url === 'https://cloud.leonardo.ai/api/rest/v1/generations' && init?.method === 'POST') {
+      assert.equal(new Headers(init.headers).get('authorization'), 'Bearer leonardo-test-key');
+      return Response.json({ sdGenerationJob: { generationId: 'generation-123' } });
+    }
+    if (url.endsWith('/generations/generation-123')) {
+      return Response.json({ generations_by_pk: { status: 'FAILED' } });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  };
+  try {
+    const response = await worker.fetch(request('/api/generate-ai-icon', { prompt: 'home' }), {
+      ...env, LEONARDO_API_KEY: 'leonardo-test-key',
+    });
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { error: 'AI generation failed. Check the provider configuration and quota.' });
   } finally {
     globalThis.fetch = originalFetch;
   }

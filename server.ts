@@ -1,11 +1,9 @@
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { isLibraryStyle, searchLibrary } from './librarySearch.ts';
-import { aiPrompt } from './aiPrompt.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -25,15 +23,6 @@ app.get('/api/export-options', (_req, res) => {
     console.error('Export options error:', error);
     res.status(503).json({ error: 'Unable to load export options.' });
   }
-});
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
 });
 
 app.post('/api/search-libraries', async (req, res) => {
@@ -64,53 +53,8 @@ app.post('/api/search-libraries', async (req, res) => {
 });
 
 // Explicit Google AI Generation Endpoint (ONLY triggered by "Generate Using AI")
-app.post('/api/generate-ai-icon', async (req, res) => {
-  try {
-    const { prompt, style = 'Colourful Flat Product Illustrations' } = req.body;
-    if (!prompt) {
-      return res.status(400).json({ error: 'Prompt is required' });
-    }
-
-    const finalPrompt = aiPrompt(prompt, style);
-
-    const response = await ai.models.generateContent({
-      model: process.env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-lite-image',
-      contents: {
-        parts: [
-          {
-            text: finalPrompt,
-          },
-        ],
-      },
-    });
-
-    let imageBase64 = null;
-    let mimeType = 'image/png';
-
-    const parts = response.candidates?.[0]?.content?.parts;
-    if (parts) {
-      for (const part of parts) {
-        if (part.inlineData?.data) {
-          imageBase64 = part.inlineData.data;
-          mimeType = part.inlineData.mimeType || 'image/png';
-          break;
-        }
-      }
-    }
-
-    if (!imageBase64) {
-      return res.status(500).json({ error: 'Failed to generate AI icon image from model.' });
-    }
-
-    res.json({ success: true, provider: 'gemini', base64: imageBase64, mimeType });
-  } catch (error: any) {
-    console.error('Explicit Gemini AI Generation Error:', error);
-    let errMsg = error.message || 'Internal server error during AI generation';
-    if (errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('quota')) {
-      errMsg = 'API Quota Exceeded (Resource Exhausted). Please check your API key in Settings > Secrets or upgrade to a paid tier.';
-    }
-    res.status(500).json({ error: errMsg });
-  }
+app.post('/api/generate-ai-icon', (_req, res) => {
+  res.status(503).json({ error: 'AI generation is available through the Cloudflare Worker only.' });
 });
 
 async function startServer() {

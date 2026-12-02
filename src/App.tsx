@@ -7,6 +7,7 @@ import React, { useState } from 'react';
 import JSZip from 'jszip';
 import { Download, Sparkles } from 'lucide-react';
 import { parseExportOptions, pickOption, type ExportBackground, type ExportFormat, type ExportOption } from './exportOptions';
+import AuthFlow from './AuthFlow';
 
 interface IconCandidate {
   id: string;
@@ -41,9 +42,35 @@ const SHOWCASE_ICONS = [
   { name: 'Access Node', style: 'Brand Logos', bg: 'bg-zinc-50', symbol: '👤' },
 ];
 
+type View = 'home' | 'generator' | 'login' | 'signup' | 'forgot-password' | 'verify-email' | 'new-password';
+
+const VIEW_PATHS: Record<View, string> = {
+  home: '/',
+  generator: '/generateicons',
+  login: '/login',
+  signup: '/signup',
+  'forgot-password': '/resetpassword',
+  'verify-email': '/verify-email',
+  'new-password': '/new-password',
+};
+
+function viewFromPath(pathname: string): View {
+  if (/^\/GENERATEICON\/\d{12}\/?$/.test(pathname)) return 'generator';
+  if (pathname === '/forgot-password' || pathname === '/forgot-password/') return 'forgot-password';
+  return (Object.entries(VIEW_PATHS).find(([, path]) => path === pathname.replace(/\/$/, '') || path === pathname)?.[0] as View | undefined) ?? 'home';
+}
+
 export default function App() {
-  const [currentView, setCurrentView] = useState<'home' | 'generator'>('home');
-  const [inputNames, setInputNames] = useState<string>('Home, Smartphones, Mobile, Laptops, Settings');
+  const [currentView, setView] = useState<View>(() => viewFromPath(window.location.pathname));
+  const [previewAccountId, setPreviewAccountId] = useState<string | null>(() => sessionStorage.getItem('icons-gallery-preview-account'));
+  const setCurrentView = (view: View, accountId?: string) => {
+    const generatorAccountId = accountId ?? previewAccountId;
+    const path = view === 'generator' && generatorAccountId ? `/GENERATEICON/${generatorAccountId}` : VIEW_PATHS[view];
+    if (window.location.pathname !== path) window.history.pushState(null, '', path);
+    setView(view);
+    window.scrollTo(0, 0);
+  };
+  const [inputNames, setInputNames] = useState<string>('Home');
   const [selectedStyle, setSelectedStyle] = useState<string>('Colourful Flat Product Illustrations');
   const [dimension, setDimension] = useState<number>(512);
   const [background, setBackground] = useState<ExportBackground>('transparent');
@@ -57,6 +84,12 @@ export default function App() {
   const [exportOptions, setExportOptions] = useState<ExportOption[]>([]);
   const [optionsError, setOptionsError] = useState('');
   const [optionsAttempt, setOptionsAttempt] = useState(0);
+
+  React.useEffect(() => {
+    const handlePopState = () => setView(viewFromPath(window.location.pathname));
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -273,41 +306,22 @@ export default function App() {
 
   // Explicit Google AI Generation (ONLY triggered by "Generate Using AI" button)
   const handleGenerateAI = async () => {
-    const rawList = inputNames
-      .split(/[\n,]+/)
-      .map(s => s.trim())
-      .filter(Boolean);
-
-    const uniqueKeywords = Array.from(new Set(rawList));
-
-    if (uniqueKeywords.length === 0) {
-      alert('Please enter at least one keyword.');
-      return;
-    }
-
-    if (uniqueKeywords.length > 25) {
-      alert('Maximum limit is 25 unique keywords.');
+    const kw = inputNames.trim();
+    if (!kw || /[,\r\n]/.test(kw)) {
+      alert('Enter exactly one icon name for AI generation.');
       return;
     }
 
     setIsGenerating(true);
-    
-    const initialGroups: KeywordGroup[] = uniqueKeywords.map(kw => ({
+    const initialGroups: KeywordGroup[] = [{
       keyword: kw,
       style: selectedStyle,
       icons: [],
       visibleCount: 10,
       status: 'searching'
-    }));
+    }];
     setKeywordGroups(initialGroups);
-
-    for (let i = 0; i < uniqueKeywords.length; i++) {
-      const kw = uniqueKeywords[i];
-      setProgressText(`Generating AI artwork ${i + 1} of ${uniqueKeywords.length}: "${kw}"...`);
-
-      if (i > 0) {
-        await new Promise(r => setTimeout(r, 1200));
-      }
+    setProgressText(`Generating AI artwork: "${kw}"...`);
 
       try {
         const res = await fetch('/api/generate-ai-icon', {
@@ -367,8 +381,6 @@ export default function App() {
           return g;
         }));
       }
-    }
-
     setIsGenerating(false);
     setProgressText('');
   };
@@ -555,7 +567,7 @@ export default function App() {
     <div className="min-h-screen bg-white text-zinc-900 flex flex-col font-sans selection:bg-blue-900 selection:text-white box-border">
       
       {/* Dark Blue Header */}
-      <header className="bg-blue-950 text-white px-8 py-3 flex items-center justify-between shadow-sm sticky top-0 z-50">
+      <header className="bg-blue-950 text-white px-4 sm:px-8 py-3 flex items-center justify-between gap-3 shadow-sm sticky top-0 z-50">
         <div 
           className="flex items-center gap-3 cursor-pointer"
           onClick={() => setCurrentView('home')}
@@ -569,13 +581,22 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2 sm:gap-4">
           <button
             onClick={() => setCurrentView('generator')}
             className="px-4 py-2 rounded-xl bg-white hover:bg-blue-50 text-blue-950 font-semibold text-xs tracking-wide transition-all shadow-sm"
           >
             Generate Icons
           </button>
+          {currentView === 'generator' && previewAccountId && window.location.pathname === `/GENERATEICON/${previewAccountId}` ? (
+            <button type="button" onClick={() => { sessionStorage.removeItem('icons-gallery-preview-account'); setPreviewAccountId(null); window.history.pushState(null, '', '/generateicons'); setView('generator'); }} className="px-3 py-2 rounded-md border border-blue-400 text-white hover:bg-blue-900 font-semibold text-xs transition-colors" title="Exit account preview">
+              Preview account · Sign out
+            </button>
+          ) : currentView === 'generator' && (
+            <a href="/login" onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) { event.preventDefault(); setCurrentView('login'); } }} className="px-4 py-2 rounded-md border border-blue-400 text-white hover:bg-blue-900 font-semibold text-xs transition-colors">
+              Sign In
+            </a>
+          )}
         </div>
       </header>
 
@@ -707,7 +728,7 @@ export default function App() {
             </div>
           </footer>
         </div>
-      ) : (
+      ) : currentView === 'generator' ? (
         /* Generator Workspace */
         <main className="flex-1 max-w-[1750px] w-full mx-auto p-4 lg:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 box-border">
           
@@ -942,7 +963,7 @@ export default function App() {
               {keywordGroups.length === 0 ? (
                 <div className="flex-1 flex flex-col items-center justify-center p-12 text-center my-auto min-h-[420px]">
                   <div className="text-sm font-medium text-zinc-400">
-                    No keyword groups generated yet. Enter keywords (up to 25) and click Send & Generate or Generate Using AI.
+                    No keyword groups generated yet. Enter up to 25 names for library search or one name for AI generation.
                   </div>
                 </div>
               ) : (
@@ -1062,6 +1083,12 @@ export default function App() {
           </div>
 
         </main>
+      ) : (
+        <AuthFlow view={currentView} navigate={setCurrentView} onPreviewAccount={accountId => {
+          sessionStorage.setItem('icons-gallery-preview-account', accountId);
+          setPreviewAccountId(accountId);
+          setCurrentView('generator', accountId);
+        }} />
       )}
     </div>
   );

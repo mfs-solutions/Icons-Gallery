@@ -3,6 +3,10 @@
   "name": "icons-gallery",
   "main": "./worker.ts",
   "compatibility_date": "2026-12-02",
+  "durable_objects": {
+    "bindings": [{ "name": "AI_GENERATION_GATE", "class_name": "AiGenerationGate" }]
+  },
+  "migrations": [{ "tag": "v1-ai-generation-gate", "new_sqlite_classes": ["AiGenerationGate"] }],
   "d1_databases": [
     { "binding": "DB", "database_name": "icons-gallery-options", "database_id": "98aeaac7-5751-4f9e-b678-1e45d6b42bf7" }
   ],

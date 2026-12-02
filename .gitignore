@@ -2,6 +2,7 @@ node_modules/
 build/
 dist/
 coverage/
+__pycache__/
 .wrangler/
 .dev.vars*
 .DS_Store
