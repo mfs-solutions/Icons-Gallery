@@ -3,6 +3,7 @@
   "name": "icons-gallery",
   "main": "./worker.ts",
   "compatibility_date": "2026-12-02",
+  "triggers": { "crons": ["*/15 * * * *"] },
   "durable_objects": {
     "bindings": [
       { "name": "AI_GENERATION_GATE", "class_name": "AiGenerationGate" },

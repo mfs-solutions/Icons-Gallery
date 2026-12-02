@@ -1,5 +1,9 @@
 import { createClient, type Session, type SupabaseClient, type User } from '@supabase/supabase-js';
 import { clearSessionCookie, readSession, sessionCookie } from './authSession.ts';
+import { createSubscription, verifyCheckoutSignature, verifyPlan, verifySubscriptionPayment } from './razorpay.ts';
+import { finishDeletion } from './accountDeletion.ts';
+import { calculateBillingPrice, type CountryPricing } from './billingPricing.ts';
+import { isSupportedCountry, parsePhoneNumberFromString, type CountryCode, type PhoneNumber } from 'libphonenumber-js/max';
 
 interface Statement {
   bind(...values: (string | number)[]): Statement;
@@ -11,13 +15,32 @@ interface AuthEnv {
   DB: unknown;
   SUPABASE_URL?: string;
   SUPABASE_PUBLISHABLE_KEY?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
   AUTH_SESSION_KEY?: string;
+  RAZORPAY_KEY_ID?: string;
+  RAZORPAY_KEY_SECRET?: string;
+  RAZORPAY_GOLD_PLAN_ID?: string;
+  RAZORPAY_PLATINUM_PLAN_ID?: string;
+  RAZORPAY_CHECKOUT_ENABLED?: string;
+  RAZORPAY_WEBHOOK_SECRET?: string;
   AUTH_RATE_GATE?: { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } };
 }
 
 const emailValid = (value: unknown): value is string => typeof value === 'string' && value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 const passwordValid = (value: unknown): value is string => typeof value === 'string' && value.length >= 8 && value.length <= 128;
 const billingFieldValid = (value: unknown, maximum: number): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= maximum && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value);
+const billingLineValid = (value: unknown, maximum: number, required = true): value is string => typeof value === 'string' && value.length <= maximum && (!required || value.trim().length > 0) && !/[\u0000-\u001f\u007f]/.test(value);
+
+function billingPhone(country: CountryCode, input: string, mobileCode: string): PhoneNumber | undefined {
+  if (!/^\+[\d\s()-]+$/.test(mobileCode)) return undefined;
+  const prefix = mobileCode.replace(/[^\d+]/g, '');
+  const valid = (phone?: PhoneNumber) => phone?.isValid() && !phone.ext && phone.country === country && phone.number.startsWith(prefix);
+  const parsed = parsePhoneNumberFromString(input, { defaultCountry: country, extract: false });
+  if (valid(parsed)) return parsed;
+  if (!/^[\d\s().-]+$/.test(input)) return undefined;
+  const prefixed = parsePhoneNumberFromString(prefix + input.replace(/\D/g, ''), { extract: false });
+  return valid(prefixed) ? prefixed : undefined;
+}
 
 function ticketToken(): string {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -96,13 +119,14 @@ async function restore(client: SupabaseClient, request: Request, purpose: 'accou
 
 export async function handleAuth(request: Request, env: AuthEnv): Promise<Response> {
   const action = new URL(request.url).pathname.slice('/api/auth/'.length);
-  const known = ['signup', 'login', 'recover', 'resend', 'verify', 'new-password', 'session', 'logout', 'billing-quote', 'payment-status', 'support-ticket'];
+  const known = ['signup', 'login', 'recover', 'resend', 'verify', 'new-password', 'session', 'logout', 'billing-quote', 'billing-details', 'payment-status', 'payment-checkout', 'payment-verify', 'support-ticket', 'profile', 'delete-account'];
   if (!known.includes(action)) return reply({ error: 'API endpoint not found.' }, 404);
-  if (request.method !== (action === 'session' ? 'GET' : 'POST')) return reply({ error: 'Method not allowed.' }, 405);
-  if (action !== 'session' && request.headers.get('Origin') !== new URL(request.url).origin) return reply({ error: 'Invalid request origin.' }, 403);
+  const readOnly = action === 'session' || action === 'billing-details';
+  if (request.method !== (readOnly ? 'GET' : 'POST')) return reply({ error: 'Method not allowed.' }, 405);
+  if (!readOnly && request.headers.get('Origin') !== new URL(request.url).origin) return reply({ error: 'Invalid request origin.' }, 403);
 
   let input: Record<string, unknown> = {};
-  if (action !== 'session' && action !== 'logout') {
+  if (!readOnly && action !== 'logout') {
     const parsed = await parseBody(request);
     if (parsed instanceof Response) return parsed;
     input = parsed;
@@ -113,9 +137,13 @@ export async function handleAuth(request: Request, env: AuthEnv): Promise<Respon
   if (action === 'resend' && (!fields(input, ['email', 'flow']) || !emailValid(input.email) || (input.flow !== 'signup' && input.flow !== 'reset'))) return reply({ error: 'Invalid request.' }, 400);
   if (action === 'verify' && (!fields(input, ['email', 'flow', 'code']) || !emailValid(input.email) || (input.flow !== 'signup' && input.flow !== 'reset') || typeof input.code !== 'string' || !/^\d{6}$/.test(input.code))) return reply({ error: 'Enter a valid email and 6-digit code.' }, 400);
   if (action === 'new-password' && (!fields(input, ['password']) || !passwordValid(input.password))) return reply({ error: 'Password must be between 8 and 128 characters.' }, 400);
-  if (action === 'billing-quote' && (!fields(input, ['plan', 'firstName', 'lastName', 'address']) || (input.plan !== 'gold' && input.plan !== 'platinum') || !billingFieldValid(input.firstName, 100) || !billingFieldValid(input.lastName, 100) || !billingFieldValid(input.address, 500))) return reply({ error: 'Enter a valid plan, first name, last name, and full address.' }, 400);
+  if (action === 'billing-quote' && (!fields(input, ['plan', 'firstName', 'lastName', 'country', 'phone', 'addressLine1', 'addressLine2', 'city', 'state', 'postalCode']) || (input.plan !== 'gold' && input.plan !== 'platinum') || !billingLineValid(input.firstName, 100) || !billingLineValid(input.lastName, 100) || typeof input.country !== 'string' || !isSupportedCountry(input.country) || typeof input.phone !== 'string' || input.phone.length > 40 || !billingLineValid(input.addressLine1, 200) || !billingLineValid(input.addressLine2, 200, false) || !billingLineValid(input.city, 100) || !billingLineValid(input.state, 100, false) || !billingLineValid(input.postalCode, 32, false))) return reply({ error: 'Enter valid billing details, including your country, phone, address, and city.' }, 400);
   if (action === 'payment-status' && !fields(input, [])) return reply({ error: 'Invalid request.' }, 400);
+  if (action === 'payment-checkout' && (!fields(input, ['quoteId']) || typeof input.quoteId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(input.quoteId))) return reply({ error: 'Invalid payment request.' }, 400);
+  if (action === 'payment-verify' && (!fields(input, ['paymentId', 'signature']) || typeof input.paymentId !== 'string' || !/^pay_[A-Za-z0-9]+$/.test(input.paymentId) || typeof input.signature !== 'string' || !/^[a-fA-F0-9]{64}$/.test(input.signature))) return reply({ error: 'Invalid payment verification request.' }, 400);
   if (action === 'support-ticket' && (!fields(input, ['email', 'issue']) || !emailValid(input.email) || !billingFieldValid(input.issue, 2000))) return reply({ error: 'Enter a valid email address and describe your issue (up to 2000 characters).' }, 400);
+  if (action === 'profile' && (!fields(input, ['name']) || !billingFieldValid(input.name, 100) || input.name.trim().length < 2)) return reply({ error: 'Enter a valid name between 2 and 100 characters.' }, 400);
+  if (action === 'delete-account' && (!fields(input, ['reason']) || typeof input.reason !== 'string' || input.reason.length > 2000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(input.reason))) return reply({ error: 'Enter a valid reason of up to 2000 characters.' }, 400);
 
   if (!env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY || !env.AUTH_SESSION_KEY || !env.AUTH_RATE_GATE) return reply({ error: 'Account service is not configured.' }, 503);
   const address = request.headers.get('CF-Connecting-IP');
@@ -181,17 +209,100 @@ export async function handleAuth(request: Request, env: AuthEnv): Promise<Respon
       if (!current) return reply({ error: 'Not signed in.' }, 401, [clearSessionCookie('account')]);
       return reply({ accountId: await accountId(env, current.user.id), profile: { name: typeof current.user.user_metadata.name === 'string' ? current.user.user_metadata.name : '', email: current.user.email ?? '' } }, 200, [await sessionCookie(current.session, 'account', secret)]);
     }
+    if (action === 'profile') {
+      const current = await restore(client, request, 'account', secret);
+      if (!current) return reply({ error: 'Please sign in to update your profile.' }, 401, [clearSessionCookie('account')]);
+      const name = (input.name as string).trim();
+      const result = await client.auth.updateUser({ data: { name } });
+      if (result.error || result.data.user?.user_metadata.name !== name) return reply({ error: 'Unable to update your profile. Please try again.' }, 502);
+      return reply({ name }, 200, [await sessionCookie(current.session, 'account', secret)]);
+    }
+    if (action === 'delete-account') {
+      const current = await restore(client, request, 'account', secret);
+      if (!current) return reply({ error: 'Please sign in to delete your account.' }, 401, [clearSessionCookie('account')]);
+      if (!env.SUPABASE_SERVICE_ROLE_KEY || !current.user.email) return reply({ error: 'Account deletion is not configured.' }, 503);
+      const account = await database(env).prepare('SELECT account_id FROM auth_accounts WHERE user_id = ?').bind(current.user.id).first<{ account_id: string }>();
+      if (!account || !/^\d{12}$/.test(account.account_id)) return reply({ error: 'Unable to verify your account.' }, 503);
+      const deletedId = `DL-${account.account_id}`;
+      const createdAt = Date.now();
+      const deletion = await database(env).prepare("INSERT INTO account_deletions (deleted_account_id, user_id, email, reason, state, created_at) SELECT ?, ?, ?, ?, 'pending', ? WHERE NOT EXISTS (SELECT 1 FROM subscription_checkouts WHERE user_id = ? AND state != 'cancelled') ON CONFLICT(user_id) DO UPDATE SET reason = excluded.reason RETURNING deleted_account_id, user_id, email, created_at")
+        .bind(deletedId, current.user.id, current.user.email, (input.reason as string).trim(), createdAt, current.user.id).first<{ deleted_account_id: string; user_id: string; email: string; created_at: number }>();
+      if (!deletion) return reply({ error: 'An active or pending subscription must be resolved before deleting your account. Please contact support.' }, 409);
+      if (!await finishDeletion(env, deletion)) return reply({ error: 'Account deletion is pending. Please contact support if it does not complete.' }, 503);
+      return reply({ deleted: true }, 200, [clearSessionCookie('account'), clearSessionCookie('recovery')]);
+    }
     if (action === 'billing-quote') {
       const current = await restore(client, request, 'account', secret);
       if (!current) return reply({ error: 'Please sign in to continue.' }, 401, [clearSessionCookie('account')]);
-      const amount = input.plan === 'gold' ? 300 : 1000;
-      const tax = Math.round(amount * 18 / 100);
-      return reply({ plan: input.plan, currency: 'USD', amount, tax, total: amount + tax, startDate: new Date().toISOString().slice(0, 10) }, 200, [await sessionCookie(current.session, 'account', secret)]);
+      if (!emailValid(current.user.email)) return reply({ error: 'Unable to verify your account email.' }, 503);
+      const country = input.country as CountryCode;
+      const countryRow = await database(env).prepare('SELECT mobile_code, exchange_rate, platform_charge, currency_code_3, currency_symbol FROM countries WHERE iso_code_2 = ?').bind(country).first<CountryPricing & { mobile_code: string | null }>();
+      const phone = typeof countryRow?.mobile_code === 'string' ? billingPhone(country, input.phone as string, countryRow.mobile_code) : undefined;
+      if (!phone) return reply({ error: 'Enter a valid phone number for the selected country.' }, 400);
+      let pricing: ReturnType<typeof calculateBillingPrice>;
+      try { pricing = calculateBillingPrice(input.plan === 'gold' ? 300 : 1000, countryRow!); }
+      catch { return reply({ error: 'Pricing is unavailable for the selected country.' }, 503); }
+      const quoteId = crypto.randomUUID();
+      const quoteTime = Date.now();
+      const addressLine1 = (input.addressLine1 as string).trim();
+      const addressLine2 = (input.addressLine2 as string).trim();
+      const city = (input.city as string).trim();
+      const state = (input.state as string).trim();
+      const postalCode = (input.postalCode as string).trim();
+      const address = [addressLine1, addressLine2, city, state, postalCode, country].filter(Boolean).join(', ');
+      const saved = await database(env).prepare("INSERT INTO billing_profiles (user_id, first_name, last_name, address, plan, updated_at, country, phone_e164, address_line1, address_line2, city, state, postal_code, quote_id, quote_currency, quote_total, quote_time) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM auth_accounts WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = ? AND state = 'pending') ON CONFLICT(user_id) DO UPDATE SET first_name = excluded.first_name, last_name = excluded.last_name, address = excluded.address, plan = excluded.plan, updated_at = excluded.updated_at, country = excluded.country, phone_e164 = excluded.phone_e164, address_line1 = excluded.address_line1, address_line2 = excluded.address_line2, city = excluded.city, state = excluded.state, postal_code = excluded.postal_code, quote_id = excluded.quote_id, quote_currency = excluded.quote_currency, quote_total = excluded.quote_total, quote_time = excluded.quote_time RETURNING user_id")
+        .bind(current.user.id, (input.firstName as string).trim(), (input.lastName as string).trim(), address, input.plan as string, quoteTime, country, phone.number, addressLine1, addressLine2, city, state, postalCode, quoteId, pricing.currency, pricing.total, quoteTime, current.user.id, current.user.id).first<{ user_id: string }>();
+      if (!saved) return reply({ error: 'Billing details cannot be saved for this account.' }, 409);
+      return reply({ plan: input.plan, ...pricing, quoteId, startDate: new Date().toISOString().slice(0, 10) }, 200, [await sessionCookie(current.session, 'account', secret)]);
     }
-    if (action === 'payment-status') {
+    if (action === 'billing-details') {
+      const current = await restore(client, request, 'account', secret);
+      if (!current) return reply({ error: 'Please sign in to view billing details.' }, 401, [clearSessionCookie('account')]);
+      if (!emailValid(current.user.email)) return reply({ error: 'Unable to verify your account email.' }, 503);
+      const billing = await database(env).prepare('SELECT first_name, last_name, country, phone_e164, address_line1, address_line2, city, state, postal_code, plan FROM billing_profiles WHERE user_id = ?').bind(current.user.id).first<{ first_name: string; last_name: string; country: string; phone_e164: string; address_line1: string; address_line2: string; city: string; state: string; postal_code: string; plan: string }>();
+      return reply({ email: current.user.email ?? '', billing: billing ? { firstName: billing.first_name, lastName: billing.last_name, country: billing.country, phone: billing.phone_e164, addressLine1: billing.address_line1, addressLine2: billing.address_line2, city: billing.city, state: billing.state, postalCode: billing.postal_code, plan: billing.plan } : null }, 200, [await sessionCookie(current.session, 'account', secret)]);
+    }
+    if (action === 'payment-status' || action === 'payment-checkout' || action === 'payment-verify') {
       const current = await restore(client, request, 'account', secret);
       if (!current) return reply({ error: 'Please sign in to check your payment.' }, 401, [clearSessionCookie('account')]);
-      return reply({ error: 'Payment verification is not configured.' }, 503, [await sessionCookie(current.session, 'account', secret)]);
+      if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) return reply({ error: 'Payment verification is not configured.' }, 503);
+      const config = { keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET };
+      type Checkout = { reference: string; user_id: string; plan: 'gold' | 'platinum'; plan_id: string; amount: number; currency: string; subscription_id: string | null; state: string };
+      let checkout = await database(env).prepare('SELECT reference, user_id, plan, plan_id, amount, currency, subscription_id, state FROM subscription_checkouts WHERE user_id = ?').bind(current.user.id).first<Checkout>();
+      if (action === 'payment-checkout') {
+        if (env.RAZORPAY_CHECKOUT_ENABLED !== 'true' || !env.RAZORPAY_WEBHOOK_SECRET) return reply({ error: 'Subscriptions are not available yet.' }, 503);
+        const billing = await database(env).prepare('SELECT plan, first_name, last_name, phone_e164, quote_id, quote_currency, quote_total, quote_time FROM billing_profiles WHERE user_id = ?').bind(current.user.id).first<{ plan: 'gold' | 'platinum'; first_name: string; last_name: string; phone_e164: string; quote_id: string; quote_currency: string; quote_total: number; quote_time: number }>();
+        if (!billing || (billing.plan !== 'gold' && billing.plan !== 'platinum')) return reply({ error: 'Complete billing details before continuing.' }, 400);
+        if (billing.quote_id !== input.quoteId || !/^[A-Z]{3}$/.test(billing.quote_currency) || !Number.isSafeInteger(billing.quote_total) || billing.quote_total <= 0 || !Number.isSafeInteger(billing.quote_time) || billing.quote_time > Date.now() || Date.now() - billing.quote_time > 900000) return reply({ error: 'Your payment summary expired or changed. Please review it again.' }, 409);
+        if (!checkout) {
+          const planId = billing.plan === 'gold' ? env.RAZORPAY_GOLD_PLAN_ID : env.RAZORPAY_PLATINUM_PLAN_ID;
+          if (!planId) return reply({ error: 'Subscriptions are not configured.' }, 503);
+          const amount = billing.quote_total;
+          try { await verifyPlan(config, planId, amount, billing.quote_currency); }
+          catch { return reply({ error: 'Payment is not configured for this currency and amount.' }, 503); }
+          const reference = crypto.randomUUID();
+          checkout = await database(env).prepare("INSERT INTO subscription_checkouts (reference, user_id, plan, plan_id, amount, currency, state, created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?, 'creating', ?, ? WHERE NOT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = ? AND state = 'pending') AND EXISTS (SELECT 1 FROM billing_profiles WHERE user_id = ? AND quote_id = ? AND quote_currency = ? AND quote_total = ? AND quote_time >= ?) ON CONFLICT(user_id) DO NOTHING RETURNING reference, user_id, plan, plan_id, amount, currency, subscription_id, state")
+            .bind(reference, current.user.id, billing.plan, planId, amount, billing.quote_currency, Date.now(), Date.now(), current.user.id, current.user.id, billing.quote_id, billing.quote_currency, billing.quote_total, Date.now() - 900000).first<Checkout>();
+          if (!checkout) return reply({ error: 'A subscription request is already in progress. Please check its status.' }, 409);
+          const subscriptionId = await createSubscription(config, planId, reference);
+          const saved = await database(env).prepare("UPDATE subscription_checkouts SET subscription_id = ?, state = 'created', updated_at = ? WHERE reference = ? AND state = 'creating' RETURNING reference, user_id, plan, plan_id, amount, currency, subscription_id, state").bind(subscriptionId, Date.now(), reference).first<Checkout>();
+          if (!saved) throw new Error('Unable to persist subscription');
+          checkout = saved;
+        }
+        if (checkout.state !== 'created' || !checkout.subscription_id) return reply({ error: 'Your subscription request requires review. Please contact support before trying again.' }, 409);
+        if (checkout.plan !== billing.plan || checkout.amount !== billing.quote_total || checkout.currency !== billing.quote_currency) return reply({ error: 'A different subscription is already in progress. Please contact support.' }, 409);
+        return reply({ keyId: config.keyId, subscriptionId: checkout.subscription_id, name: `${billing.first_name} ${billing.last_name}`, email: current.user.email ?? '', contact: billing.phone_e164 }, 200, [await sessionCookie(current.session, 'account', secret)]);
+      }
+      if (!checkout?.subscription_id) return reply({ error: 'No verifiable payment was found. Please contact support.' }, 404);
+      if (action === 'payment-verify' && !await verifyCheckoutSignature(config, checkout.subscription_id, input.paymentId as string, input.signature as string)) return reply({ error: 'Payment signature could not be verified.' }, 400);
+      const result = await verifySubscriptionPayment(config, checkout.subscription_id, checkout.plan_id, checkout.amount, checkout.currency);
+      if (action === 'payment-verify' && result.status === 'success' && result.paymentId !== input.paymentId) return reply({ error: 'Payment could not be matched to the subscription.' }, 400);
+      if (result.status === 'success') {
+        await database(env).prepare("UPDATE subscription_checkouts SET state = 'active', payment_id = ?, start_date = ?, updated_at = ? WHERE user_id = ?").bind(result.paymentId, result.startDate, Date.now(), current.user.id).run();
+        return reply({ status: 'success', plan: checkout.plan, startDate: result.startDate }, 200, [await sessionCookie(current.session, 'account', secret)]);
+      }
+      await database(env).prepare('UPDATE subscription_checkouts SET state = ?, updated_at = ? WHERE user_id = ?').bind(result.status, Date.now(), current.user.id).run();
+      return reply({ status: result.status }, 200, [await sessionCookie(current.session, 'account', secret)]);
     }
     if (action === 'new-password') {
       const recovery = await restore(client, request, 'recovery', secret);
@@ -204,7 +315,10 @@ export async function handleAuth(request: Request, env: AuthEnv): Promise<Respon
       return reply({ message: 'Password updated. Please sign in.' }, 200, [clearSessionCookie('recovery')]);
     }
     const current = await restore(client, request, 'account', secret);
-    if (current) await client.auth.signOut({ scope: 'local' });
+    if (current) {
+      const { error } = await client.auth.signOut({ scope: 'local' });
+      if (error) return reply({ error: 'Unable to sign out. Please try again.' }, 502);
+    }
     return reply({ message: 'Signed out.' }, 200, [clearSessionCookie('account'), clearSessionCookie('recovery')]);
   } catch {
     return reply({ error: 'Account service is unavailable.' }, 503);

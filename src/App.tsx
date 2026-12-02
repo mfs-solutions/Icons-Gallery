@@ -1185,7 +1185,7 @@ export default function App() {
       ) : currentView === 'privacy-policy' || currentView === 'terms-and-conditions' || currentView === 'refund-policy' ? (
         <LegalPages view={currentView} navigate={setCurrentView} />
       ) : currentView === 'billing' || currentView === 'review' ? (
-        <BillingFlow view={currentView} plan={billingPlan} navigate={setBillingView} onPlans={() => setCurrentView('plans')} onSignIn={() => setCurrentView('login')} />
+        <BillingFlow view={currentView} plan={billingPlan} navigate={setBillingView} onPlans={() => setCurrentView('plans')} onSignIn={() => setCurrentView('login')} onPaymentReturn={() => setCurrentView('payment-return')} />
       ) : currentView === 'payment-return' || currentView === 'payment-confirmation' ? (
         <PaymentConfirmation onComplete={() => { window.history.replaceState(null, '', VIEW_PATHS['payment-confirmation']); setView('payment-confirmation'); }} onGenerator={() => setCurrentView('generator')} onPlans={() => setCurrentView('plans')} onSignIn={() => setCurrentView('login')} />
       ) : (

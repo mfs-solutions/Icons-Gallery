@@ -7,7 +7,7 @@ test('legal pages link to all policies and show the supplied business contacts',
   for (const view of ['privacy-policy', 'terms-and-conditions', 'refund-policy'] as const) {
     const html = renderToStaticMarkup(<LegalPages view={view} navigate={() => {}} />);
     for (const path of ['/privacy-policy', '/terms-and-conditions', '/refund-policy']) assert.ok(html.includes(`href="${path}"`));
-    assert.ok(html.includes('support@agtrenz.com'));
+    assert.ok(html.includes('support@codewix.in'));
     assert.ok(html.includes('+91 9746109569'));
     assert.ok(html.includes('Mattannur, Kannur, Kerala, India 670702'));
   }

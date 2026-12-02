@@ -1,6 +1,8 @@
 import { GoogleGenAI } from '@google/genai/web';
 import { aiPrompt } from './aiPrompt.ts';
 import { handleAuth } from './auth.ts';
+import { handleRazorpayWebhook } from './razorpayWebhook.ts';
+import { retryPendingDeletions } from './accountDeletion.ts';
 import { isLibraryStyle, searchLibrary } from './librarySearch.ts';
 import type { IconifyJSON } from '@iconify/types';
 export { AiGenerationGate } from './aiGenerationGate.ts';
@@ -18,7 +20,14 @@ interface Env {
   LEONARDO_API_KEY?: string;
   SUPABASE_URL?: string;
   SUPABASE_PUBLISHABLE_KEY?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
   AUTH_SESSION_KEY?: string;
+  RAZORPAY_KEY_ID?: string;
+  RAZORPAY_KEY_SECRET?: string;
+  RAZORPAY_GOLD_PLAN_ID?: string;
+  RAZORPAY_PLATINUM_PLAN_ID?: string;
+  RAZORPAY_CHECKOUT_ENABLED?: string;
+  RAZORPAY_WEBHOOK_SECRET?: string;
   AUTH_RATE_GATE?: { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } };
   AI_GENERATION_GATE?: { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } };
 }
@@ -60,6 +69,9 @@ async function generateWithLeonardo(prompt: string, apiKey: string) {
 }
 
 export default {
+  async scheduled(_event: unknown, env: Env, context: { waitUntil(promise: Promise<unknown>): void }) {
+    context.waitUntil(retryPendingDeletions(env));
+  },
   async fetch(request: Request, env: Env): Promise<Response> {
     const pathname = new URL(request.url).pathname;
     const accountPath = /^\/GENERATEICON\/(\d{12})\/?$/.exec(pathname);
@@ -77,7 +89,18 @@ export default {
       return response;
     }
     if (!pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    if (pathname === '/api/razorpay/webhook') return handleRazorpayWebhook(request, env);
     if (pathname.startsWith('/api/auth/')) return handleAuth(request, env);
+    if (pathname === '/api/countries') {
+      if (request.method !== 'GET') return Response.json({ error: 'Method not allowed.' }, { status: 405, headers: { Allow: 'GET' } });
+      try {
+        const { results } = await env.DB.prepare('SELECT country_name, iso_code_2, mobile_code FROM countries ORDER BY country_name COLLATE NOCASE').all<{ country_name: string; iso_code_2: string; mobile_code: string | null }>();
+        if (!results.length) throw new Error('Countries are not configured');
+        return Response.json({ countries: results }, { headers: { 'Cache-Control': 'no-store' } });
+      } catch {
+        return Response.json({ error: 'Unable to load countries. Please try again.' }, { status: 503, headers: { 'Cache-Control': 'no-store' } });
+      }
+    }
     if (pathname === '/api/export-options') {
       if (request.method !== 'GET') return Response.json({ error: 'Method not allowed.' }, { status: 405, headers: { Allow: 'GET' } });
       try {

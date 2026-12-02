@@ -59,6 +59,20 @@ test('account pages require a verified session', async () => {
   assert.equal(response.headers.get('location'), 'https://example.test/login');
 });
 
+test('countries endpoint returns database names and calling codes and fails closed', async () => {
+  const rows = [{ country_name: 'India', iso_code_2: 'IN', mobile_code: '+91' }, { country_name: 'Antigua and Barbuda', iso_code_2: 'AG', mobile_code: '+1268' }];
+  const countryDb = { prepare(query: string) {
+    assert.match(query, /FROM countries/);
+    return { async all<T>() { return { results: rows as T[] }; }, bind() { return { async first<T>() { return null as T | null; } }; } };
+  } };
+  const response = await worker.fetch(request('/api/countries'), { ...env, DB: countryDb });
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).countries, rows);
+  assert.equal((await worker.fetch(request('/api/countries', {}), { ...env, DB: countryDb })).status, 405);
+  const unavailable = { prepare() { throw new Error('D1 unavailable'); } };
+  assert.equal((await worker.fetch(request('/api/countries'), { ...env, DB: unavailable })).status, 503);
+});
+
 test('signup rejects invalid input before contacting Supabase', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw new Error('Unexpected Supabase request'); };

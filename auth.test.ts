@@ -31,6 +31,8 @@ test('auth rejects invalid input and cross-origin requests before provider acces
     assert.equal((await handleAuth(request('billing-quote', { plan: 'gold', firstName: 'A', lastName: 'Person', address: 'Address' }, 'https://attacker.test'), env)).status, 403);
     assert.equal((await handleAuth(request('payment-status', { status: 'success' }), env)).status, 400);
     assert.equal((await handleAuth(request('payment-status', {}, 'https://attacker.test'), env)).status, 403);
+    assert.equal((await handleAuth(request('profile', { name: ' ' }), env)).status, 400);
+    assert.equal((await handleAuth(request('profile', { name: 'Person', email: 'other@example.com' }), env)).status, 400);
   } finally { globalThis.fetch = original; }
 });
 
@@ -70,6 +72,7 @@ test('verified signup creates a persistent account and recovery authorization is
   const token = `${btoa('{}').replace(/=+$/, '')}.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).replace(/=+$/, '')}.c2ln`;
   const user = { id: 'user-id', email: 'person@example.com', app_metadata: {}, user_metadata: { name: 'Person' }, aud: 'authenticated', created_at: '2025-01-01T00:00:00Z' };
   let account = '';
+  let logoutFails = false;
   const nonces = new Set<string>();
   const testEnv = { ...env, DB: { prepare(query: string) {
     let values: (string | number)[] = [];
@@ -81,6 +84,8 @@ test('verified signup creates a persistent account and recovery authorization is
       },
       async first<T>() {
         if (query.startsWith('SELECT account_id')) return (account ? { account_id: account } : null) as T | null;
+        if (query.startsWith('SELECT mobile_code')) return { mobile_code: '+91', exchange_rate: 1, platform_charge: 3, currency_code_3: 'USD', currency_symbol: '$' } as T;
+        if (query.startsWith('INSERT INTO billing_profiles')) return { user_id: values[0] } as T;
         if (query.startsWith('DELETE FROM auth_recovery_tokens')) return (nonces.delete(String(values[0])) ? { nonce: values[0] } : null) as T | null;
         return null;
       },
@@ -89,8 +94,14 @@ test('verified signup creates a persistent account and recovery authorization is
   globalThis.fetch = async (input, init) => {
     const url = String(input);
     if (url.endsWith('/verify')) return Response.json({ access_token: token, refresh_token: 'refresh', expires_in: 3600, token_type: 'bearer', user });
-    if (url.endsWith('/user')) return Response.json(user);
-    if (url.includes('/logout')) return new Response(null, { status: 204 });
+    if (url.endsWith('/user')) {
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        if (body.data?.name) user.user_metadata.name = body.data.name;
+      }
+      return Response.json(user);
+    }
+    if (url.includes('/logout')) return logoutFails ? Response.json({ error: 'provider unavailable' }, { status: 500 }) : new Response(null, { status: 204 });
     throw new Error(`Unexpected provider request: ${url} ${init?.method}`);
   };
   try {
@@ -102,14 +113,28 @@ test('verified signup creates a persistent account and recovery authorization is
     const session = await handleAuth(new Request('https://example.test/api/auth/session', { headers: { 'CF-Connecting-IP': '192.0.2.1', Cookie: accountCookie } }), testEnv);
     assert.equal(session.status, 200);
     assert.deepEqual((await session.json()).profile, { name: 'Person', email: 'person@example.com' });
+    const updateProfile = (cookie: string) => new Request('https://example.test/api/auth/profile', {
+      method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1', Cookie: cookie }, body: JSON.stringify({ name: ' Updated Person ' }),
+    });
+    assert.equal((await handleAuth(updateProfile(''), testEnv)).status, 401);
+    const updated = await handleAuth(updateProfile(accountCookie), testEnv);
+    assert.equal(updated.status, 200);
+    assert.equal((await updated.json()).name, 'Updated Person');
+    const updatedSession = await handleAuth(new Request('https://example.test/api/auth/session', { headers: { 'CF-Connecting-IP': '192.0.2.1', Cookie: accountCookie } }), testEnv);
+    assert.equal((await updatedSession.json()).profile.name, 'Updated Person');
+    const logout = () => new Request('https://example.test/api/auth/logout', { method: 'POST', headers: { Origin: 'https://example.test', 'CF-Connecting-IP': '192.0.2.1', Cookie: accountCookie } });
+    logoutFails = true;
+    assert.equal((await handleAuth(logout(), testEnv)).status, 502);
+    logoutFails = false;
+    assert.equal((await handleAuth(logout(), testEnv)).status, 200);
     const billing = (plan: string, cookie = accountCookie) => new Request('https://example.test/api/auth/billing-quote', {
-      method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1', Cookie: cookie }, body: JSON.stringify({ plan, firstName: 'Test', lastName: 'Person', address: '123 Example Street' }),
+      method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1', Cookie: cookie }, body: JSON.stringify({ plan, firstName: 'Test', lastName: 'Person', country: 'IN', phone: '9876543210', addressLine1: '123 Example Street', addressLine2: '', city: 'Kannur', state: 'Kerala', postalCode: '670702' }),
     });
     assert.equal((await handleAuth(billing('gold', ''), testEnv)).status, 401);
     const gold = await (await handleAuth(billing('gold'), testEnv)).json();
-    assert.deepEqual({ plan: gold.plan, currency: gold.currency, amount: gold.amount, tax: gold.tax, total: gold.total }, { plan: 'gold', currency: 'USD', amount: 300, tax: 54, total: 354 });
+    assert.deepEqual({ plan: gold.plan, currency: gold.currency, amount: gold.amount, platformCharge: gold.platformCharge, total: gold.total }, { plan: 'gold', currency: 'USD', amount: 300, platformCharge: 9, total: 309 });
     const platinum = await (await handleAuth(billing('platinum'), testEnv)).json();
-    assert.deepEqual({ plan: platinum.plan, currency: platinum.currency, amount: platinum.amount, tax: platinum.tax, total: platinum.total }, { plan: 'platinum', currency: 'USD', amount: 1000, tax: 180, total: 1180 });
+    assert.deepEqual({ plan: platinum.plan, currency: platinum.currency, amount: platinum.amount, platformCharge: platinum.platformCharge, total: platinum.total }, { plan: 'platinum', currency: 'USD', amount: 1000, platformCharge: 30, total: 1030 });
     const paymentStatus = (cookie: string) => new Request('https://example.test/api/auth/payment-status', {
       method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1', Cookie: cookie }, body: '{}',
     });
