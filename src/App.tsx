@@ -13,6 +13,7 @@ import PlansPage from './PlansPage';
 import BillingFlow from './BillingFlow';
 import PaymentConfirmation from './PaymentConfirmation';
 import HelpPage from './HelpPage';
+import LegalPages from './LegalPages';
 
 interface IconCandidate {
   id: string;
@@ -47,7 +48,7 @@ const SHOWCASE_ICONS = [
   { name: 'Access Node', style: 'Brand Logos', bg: 'bg-zinc-50', symbol: '👤' },
 ];
 
-type View = 'home' | 'generator' | 'profile' | 'delete-account' | 'plans' | 'help' | 'billing' | 'review' | 'payment-return' | 'payment-confirmation' | 'login' | 'signup' | 'forgot-password' | 'verify-email' | 'new-password';
+type View = 'home' | 'generator' | 'profile' | 'delete-account' | 'plans' | 'help' | 'privacy-policy' | 'terms-and-conditions' | 'refund-policy' | 'billing' | 'review' | 'payment-return' | 'payment-confirmation' | 'login' | 'signup' | 'forgot-password' | 'verify-email' | 'new-password';
 
 const VIEW_PATHS: Record<View, string> = {
   home: '/',
@@ -56,6 +57,9 @@ const VIEW_PATHS: Record<View, string> = {
   'delete-account': '/delete-account',
   plans: '/plans',
   help: '/help',
+  'privacy-policy': '/privacy-policy',
+  'terms-and-conditions': '/terms-and-conditions',
+  'refund-policy': '/refund-policy',
   billing: '/billing',
   review: '/review',
   'payment-return': '/payment/return',
@@ -802,9 +806,9 @@ export default function App() {
               <div className="space-y-3">
                 <div className="text-xs font-bold text-white uppercase tracking-wider">Legal</div>
                 <ul className="space-y-2 text-xs">
-                  <li className="cursor-pointer hover:text-white transition-colors">Privacy Policy</li>
-                  <li className="cursor-pointer hover:text-white transition-colors">Terms of Service</li>
-                  <li className="cursor-pointer hover:text-white transition-colors">Commercial Licensing</li>
+                  <li><a href="/privacy-policy" onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) { event.preventDefault(); setCurrentView('privacy-policy'); } }} className="hover:text-white transition-colors">Privacy Policy</a></li>
+                  <li><a href="/terms-and-conditions" onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) { event.preventDefault(); setCurrentView('terms-and-conditions'); } }} className="hover:text-white transition-colors">Terms &amp; Conditions</a></li>
+                  <li><a href="/refund-policy" onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) { event.preventDefault(); setCurrentView('refund-policy'); } }} className="hover:text-white transition-colors">Refund &amp; Cancellation Policy</a></li>
                 </ul>
               </div>
             </div>
@@ -1178,6 +1182,8 @@ export default function App() {
         <PlansPage onBack={() => setCurrentView('generator')} onSubscribe={plan => setBillingView('billing', plan)} />
       ) : currentView === 'help' ? (
         <HelpPage onBack={() => setCurrentView('generator')} />
+      ) : currentView === 'privacy-policy' || currentView === 'terms-and-conditions' || currentView === 'refund-policy' ? (
+        <LegalPages view={currentView} navigate={setCurrentView} />
       ) : currentView === 'billing' || currentView === 'review' ? (
         <BillingFlow view={currentView} plan={billingPlan} navigate={setBillingView} onPlans={() => setCurrentView('plans')} onSignIn={() => setCurrentView('login')} />
       ) : currentView === 'payment-return' || currentView === 'payment-confirmation' ? (
