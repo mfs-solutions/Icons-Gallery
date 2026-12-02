@@ -11,8 +11,8 @@ test('billing form contains the requested contact and address fields', () => {
   assert.ok(html.includes('Country calling code'));
 });
 
-test('payment summary displays the backend conversion and platform charge', () => {
-  const html = renderToStaticMarkup(<PaymentSummary quote={{ plan: 'gold', currency: 'INR', currencySymbol: '₹', minorUnits: 2, exchangeRate: 92.98, platformPercent: 3, usdCents: 500, amount: 46490, platformCharge: 1395, total: 47885, quoteId: 'quote', startDate: '2026-12-02' }} />);
-  for (const value of ['$5.00', '₹92.98', '₹464.90', '₹13.95', '₹478.85', 'Platform charge', 'INR']) assert.ok(html.includes(value), value);
-  assert.equal(html.includes('Tax'), false);
+test('payment summary displays only the country final price', () => {
+  const html = renderToStaticMarkup(<PaymentSummary quote={{ plan: 'gold', currency: 'INR', currencySymbol: '₹', price: 491.19, formattedPrice: '491.19', quoteId: 'quote', startDate: '2026-12-02' }} />);
+  for (const value of ['₹491.19', 'INR', 'One-time payment', 'Due now']) assert.ok(html.includes(value), value);
+  for (const value of ['Exchange rate', 'Platform charge', 'Converted plan amount', '$']) assert.equal(html.includes(value), false, value);
 });

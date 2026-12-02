@@ -24,8 +24,6 @@ interface Env {
   AUTH_SESSION_KEY?: string;
   RAZORPAY_KEY_ID?: string;
   RAZORPAY_KEY_SECRET?: string;
-  RAZORPAY_GOLD_PLAN_ID?: string;
-  RAZORPAY_PLATINUM_PLAN_ID?: string;
   RAZORPAY_CHECKOUT_ENABLED?: string;
   RAZORPAY_WEBHOOK_SECRET?: string;
   AUTH_RATE_GATE?: { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } };

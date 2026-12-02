@@ -68,7 +68,7 @@ export default function PaymentConfirmation({ onComplete, onGenerator, onPlans, 
           {(state.status === 'unverified' || state.status === 'pending') && <button type="button" onClick={() => setAttempt(value => value + 1)} className={`${buttonClass} bg-blue-950 text-white hover:bg-blue-900`}>Check again</button>}
           {state.status === 'sign-in' && <button type="button" onClick={onSignIn} className={`${buttonClass} bg-blue-950 text-white hover:bg-blue-900`}>Sign in</button>}
           {(state.status === 'failed' || state.status === 'cancelled') && <button type="button" onClick={onPlans} className={`${buttonClass} bg-blue-950 text-white hover:bg-blue-900`}>View plans</button>}
-          <button type="button" onClick={onGenerator} className={`${buttonClass} ${state.status === 'success' ? 'bg-blue-950 text-white hover:bg-blue-900' : 'border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100'}`}>{state.status === 'success' ? 'Explore Subscription' : 'Back to generator'}</button>
+          <button type="button" onClick={onGenerator} className={`${buttonClass} ${state.status === 'success' ? 'bg-blue-950 text-white hover:bg-blue-900' : 'border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100'}`}>{state.status === 'success' ? 'Continue to Codewix' : 'Back to generator'}</button>
         </div>
       </section>
     </main>

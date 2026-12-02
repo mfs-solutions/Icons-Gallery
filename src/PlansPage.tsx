@@ -3,7 +3,6 @@ import { ArrowLeft, Check } from 'lucide-react';
 const plans = [
   {
     name: 'Gold',
-    price: '3',
     description: 'For regular creators',
     features: [
       '100 AI generation credits/month',
@@ -19,7 +18,6 @@ const plans = [
   },
   {
     name: 'Platinum',
-    price: '10',
     description: 'Best value',
     features: [
       'Unlimited AI generation credits/month',
@@ -47,8 +45,8 @@ export default function PlansPage({ onBack, onSubscribe }: { onBack: () => void;
         </button>
         <div className="border-b border-zinc-200 pb-6">
           <p className="mb-2 text-xs font-semibold uppercase text-blue-800">My Account</p>
-          <h2 className="text-2xl font-bold text-zinc-950">Subscription &amp; Billing</h2>
-          <p className="mt-2 text-sm text-zinc-600">Choose a monthly plan.</p>
+          <h2 className="text-2xl font-bold text-zinc-950">Plans &amp; Payments</h2>
+          <p className="mt-2 text-sm text-zinc-600">Choose a plan. Payment is one-time; renew manually after one month.</p>
         </div>
         <div className="grid items-stretch gap-5 py-7 md:grid-cols-2">
           {plans.map(plan => {
@@ -61,14 +59,15 @@ export default function PlansPage({ onBack, onSubscribe }: { onBack: () => void;
                     <h3 id={`plan-${plan.name.toLowerCase()}`} className="text-lg font-bold text-zinc-950">{plan.name}</h3>
                     <p className="mt-1 text-sm text-zinc-600">{plan.description}</p>
                   </div>
-                  <p className="mt-7 flex items-baseline gap-1 text-zinc-950"><span className="text-4xl font-bold">${plan.price}</span><span className="text-sm text-zinc-500">/ month</span></p>
+                  <p className="mt-7 text-sm font-semibold text-zinc-800">Price depends on billing country</p>
+                  <p className="mt-1 text-sm text-zinc-500">One month of access · one-time payment</p>
                   <div className="mt-7 flex-1 border-t border-zinc-200 pt-6">
                     <p className="text-xs font-semibold uppercase text-zinc-500">Included</p>
                     <ul className="mt-4 space-y-3">
                       {plan.features.map(feature => <li key={feature} className="flex items-start gap-3 text-sm leading-5 text-zinc-700"><Check className={`mt-0.5 h-4 w-4 shrink-0 ${platinum ? 'text-blue-800' : 'text-amber-700'}`} aria-hidden="true" /><span>{feature}</span></li>)}
                     </ul>
                   </div>
-                  <button type="button" onClick={() => onSubscribe(platinum ? 'platinum' : 'gold')} className={`mt-8 min-h-11 w-full rounded-md px-4 py-2.5 text-sm font-semibold transition-colors ${platinum ? 'bg-blue-950 text-white hover:bg-blue-900' : 'border border-blue-950 bg-white text-blue-950 hover:bg-blue-50'}`}>Subscribe to {plan.name}</button>
+                  <button type="button" onClick={() => onSubscribe(platinum ? 'platinum' : 'gold')} className={`mt-8 min-h-11 w-full rounded-md px-4 py-2.5 text-sm font-semibold transition-colors ${platinum ? 'bg-blue-950 text-white hover:bg-blue-900' : 'border border-blue-950 bg-white text-blue-950 hover:bg-blue-50'}`}>Choose {plan.name}</button>
                 </div>
               </section>
             );

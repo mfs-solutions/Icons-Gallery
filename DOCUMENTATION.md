@@ -1,6 +1,6 @@
-# Icons Gallery — Technical & Architectural Documentation
+# Codewix — Technical & Architectural Documentation
 
-**Icons Gallery** is an enterprise-grade, high-throughput icon generation and batch export studio designed for modern digital product design teams. It combines robust multi-library open-source vector search (Iconify and Simple Icons) with on-demand Google Gemini AI generation.
+**Codewix** is an enterprise-grade, high-throughput icon generation and batch export studio designed for modern digital product design teams. It combines robust multi-library open-source vector search (Iconify and Simple Icons) with on-demand Google Gemini AI generation.
 
 ---
 
@@ -64,6 +64,14 @@ The Worker serves the built frontend and the `/api/` endpoints together. Library
 3. Use the repository root, `npm run build` as the build command, and `npx wrangler deploy` as the deploy command. Workers Builds installs dependencies from `bun.lock`. The Node and Bun versions are pinned by `.node-version` and `package.json`.
 4. Add `GEMINI_API_KEY` and/or `LEONARDO_API_KEY` as **Worker runtime secrets** under Settings > Variables and Secrets. Do not use `VITE_` variables or build variables for credentials. Without either secret, library search remains available and AI generation returns a configuration error. Set `GEMINI_IMAGE_MODEL` as an optional runtime variable to override the default image model.
 5. Before enabling AI, protect `/api/generate-ai-icon` with appropriate Cloudflare access controls. The server-side rate limits cap usage but do not authenticate visitors or prevent them from consuming provider credits. Gemini and Leonardo may incur charges independently of Cloudflare's free plan. The Durable Object migration in `wrangler.jsonc` must be deployed for AI generation to work.
+
+### Razorpay One-Time Payments
+
+1. Configure `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` as Worker secrets. Set `RAZORPAY_CHECKOUT_ENABLED` to `true` only after payment and webhook configuration is complete.
+2. Register `https://<your-domain>/api/razorpay/webhook` in Razorpay, set the exact same webhook secret as `RAZORPAY_WEBHOOK_SECRET`, and subscribe to `payment.captured` and `order.paid`.
+3. Keep test keys and webhook settings paired; switch all of them to live configuration together. Verify successful, delayed, and failed payments in test mode before enabling live checkout.
+
+The Worker reads `final_gold_price` or `final_platinum_price`, `currency_code_3`, and `currency_symbol` from the selected country row. Those final prices are stored in major currency units and are shown directly; no exchange-rate or platform-charge calculation is applied. The server converts the final amount to the currency's required minor-unit integer only when creating the Razorpay Order. Each payment is one-time; there is no automatic renewal. Never put Razorpay secrets in frontend or `VITE_` variables. The Express development server deliberately disables account and payment APIs; end-to-end checkout requires the Cloudflare Worker and its D1, Durable Object, Supabase, and Razorpay configuration.
 
 The D1 database `icons-gallery-options` must exist and migrations must be applied before deploying: `npx wrangler d1 migrations apply icons-gallery-options --remote`. To initialize local Worker data, use the same command with `--local`. The Express development server uses an in-memory database seeded from the migration, independently of remote D1.
 

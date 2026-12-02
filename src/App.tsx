@@ -645,10 +645,10 @@ export default function App() {
           onClick={() => setCurrentView('home')}
         >
           <div className="w-8 h-8 rounded-lg bg-blue-900 border border-blue-700 flex items-center justify-center font-bold text-xs tracking-tight text-white shadow-inner">
-            IG
+            CW
           </div>
           <div>
-            <h1 className="font-semibold text-sm tracking-tight text-white leading-tight">Icons Gallery</h1>
+            <h1 className="font-semibold text-sm tracking-tight text-white leading-tight">Codewix</h1>
             <p className="text-[10px] text-blue-200 opacity-90 leading-tight">Professional Icon Studio</p>
           </div>
         </div>
@@ -667,7 +667,7 @@ export default function App() {
               </button>
               {accountMenuOpen && <div className="absolute right-0 mt-2 w-56 rounded-md border border-zinc-200 bg-white p-1 text-zinc-800 shadow-lg z-50">
                 <button type="button" onClick={() => { setAccountMenuOpen(false); setCurrentView('profile'); }} className="flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-sm hover:bg-zinc-100"><UserRound className="w-4 h-4" aria-hidden="true" /> My profile</button>
-                <button type="button" onClick={() => { setAccountMenuOpen(false); setCurrentView('plans'); }} className="flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-sm hover:bg-zinc-100"><CreditCard className="w-4 h-4" aria-hidden="true" /> Subscription &amp; Billing</button>
+                <button type="button" onClick={() => { setAccountMenuOpen(false); setCurrentView('plans'); }} className="flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-sm hover:bg-zinc-100"><CreditCard className="w-4 h-4" aria-hidden="true" /> Plans &amp; Payments</button>
                 <button type="button" onClick={() => { setAccountMenuOpen(false); setCurrentView('help'); }} className="flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-sm hover:bg-zinc-100"><CircleHelp className="w-4 h-4" aria-hidden="true" /> Help</button>
                 <div className="my-1 border-t border-zinc-100" />
                 <button type="button" onClick={() => { setAccountMenuOpen(false); setSignOutError(''); signOutDialogRef.current?.showModal(); }} className="flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-sm hover:bg-zinc-100"><LogOut className="w-4 h-4" aria-hidden="true" /> Logout</button>
@@ -782,7 +782,7 @@ export default function App() {
           <footer className="bg-zinc-950 text-zinc-400 py-16 px-6 mt-auto border-t border-zinc-900">
             <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-4 gap-10 mb-12">
               <div className="space-y-4">
-                <div className="font-bold text-white text-base tracking-tight">Icons Gallery</div>
+                <div className="font-bold text-white text-base tracking-tight">Codewix</div>
                 <p className="text-xs text-zinc-400 leading-relaxed">
                   Professional icon generation and batch export suite designed for elite engineering and product design teams worldwide.
                 </p>
@@ -813,7 +813,7 @@ export default function App() {
               </div>
             </div>
             <div className="max-w-7xl mx-auto pt-8 border-t border-zinc-900 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-zinc-500">
-              <div>Copyright © 2020-PRESENT ICONS GALLERY. All rights reserved.</div>
+              <div>Copyright © 2020-PRESENT CODEWIX. All rights reserved.</div>
               <div className="flex items-center gap-6">
                 <span>Secure SSL Encrypted</span>
                 <span>Global CDN Ready</span>

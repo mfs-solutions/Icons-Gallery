@@ -84,7 +84,7 @@ test('verified signup creates a persistent account and recovery authorization is
       },
       async first<T>() {
         if (query.startsWith('SELECT account_id')) return (account ? { account_id: account } : null) as T | null;
-        if (query.startsWith('SELECT mobile_code')) return { mobile_code: '+91', exchange_rate: 1, platform_charge: 3, currency_code_3: 'USD', currency_symbol: '$' } as T;
+        if (query.startsWith('SELECT mobile_code')) return { mobile_code: '+91', currency_code_3: 'USD', currency_symbol: '$', final_gold_price: 3, final_platinum_price: 10 } as T;
         if (query.startsWith('INSERT INTO billing_profiles')) return { user_id: values[0] } as T;
         if (query.startsWith('DELETE FROM auth_recovery_tokens')) return (nonces.delete(String(values[0])) ? { nonce: values[0] } : null) as T | null;
         return null;
@@ -132,9 +132,9 @@ test('verified signup creates a persistent account and recovery authorization is
     });
     assert.equal((await handleAuth(billing('gold', ''), testEnv)).status, 401);
     const gold = await (await handleAuth(billing('gold'), testEnv)).json();
-    assert.deepEqual({ plan: gold.plan, currency: gold.currency, amount: gold.amount, platformCharge: gold.platformCharge, total: gold.total }, { plan: 'gold', currency: 'USD', amount: 300, platformCharge: 9, total: 309 });
+    assert.deepEqual({ plan: gold.plan, currency: gold.currency, currencySymbol: gold.currencySymbol, price: gold.price, formattedPrice: gold.formattedPrice, amount: gold.amount }, { plan: 'gold', currency: 'USD', currencySymbol: '$', price: 3, formattedPrice: '3.00', amount: 300 });
     const platinum = await (await handleAuth(billing('platinum'), testEnv)).json();
-    assert.deepEqual({ plan: platinum.plan, currency: platinum.currency, amount: platinum.amount, platformCharge: platinum.platformCharge, total: platinum.total }, { plan: 'platinum', currency: 'USD', amount: 1000, platformCharge: 30, total: 1030 });
+    assert.deepEqual({ plan: platinum.plan, currency: platinum.currency, currencySymbol: platinum.currencySymbol, price: platinum.price, formattedPrice: platinum.formattedPrice, amount: platinum.amount }, { plan: 'platinum', currency: 'USD', currencySymbol: '$', price: 10, formattedPrice: '10.00', amount: 1000 });
     const paymentStatus = (cookie: string) => new Request('https://example.test/api/auth/payment-status', {
       method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1', Cookie: cookie }, body: '{}',
     });

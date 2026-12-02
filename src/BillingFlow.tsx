@@ -3,7 +3,7 @@ import { ArrowLeft, LoaderCircle, LockKeyhole } from 'lucide-react';
 import { isSupportedCountry, type CountryCode } from 'libphonenumber-js/min';
 
 type Plan = 'gold' | 'platinum';
-export type Quote = { plan: Plan; currency: string; currencySymbol: string; minorUnits: number; exchangeRate: number; platformPercent: number; usdCents: number; amount: number; platformCharge: number; total: number; quoteId: string; startDate: string };
+export type Quote = { plan: Plan; currency: string; currencySymbol: string; price: number; formattedPrice: string; quoteId: string; startDate: string };
 
 interface BillingFlowProps {
   view: 'billing' | 'review';
@@ -16,15 +16,14 @@ interface BillingFlowProps {
 
 const fieldClass = 'w-full rounded-md border border-zinc-300 bg-white px-3 py-2.5 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-blue-700';
 const buttonClass = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-md px-5 py-2.5 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50';
-const money = (amount: number, quote: Quote) => `${quote.currencySymbol}${new Intl.NumberFormat('en-US', { minimumFractionDigits: quote.minorUnits, maximumFractionDigits: quote.minorUnits }).format(amount / 10 ** quote.minorUnits)}`;
 type Country = { country_name: string; iso_code_2: string; mobile_code: string | null };
 
 export function PaymentSummary({ quote }: { quote: Quote }) {
-  return <section aria-labelledby="review-total-title" className="py-6"><h3 id="review-total-title" className="text-sm font-semibold text-zinc-950">Payment summary</h3><dl className="mt-4 space-y-3 text-sm"><div className="flex justify-between gap-4"><dt className="text-zinc-600">Plan amount (USD)</dt><dd className="font-medium text-zinc-900">${(quote.usdCents / 100).toFixed(2)}</dd></div><div className="flex justify-between gap-4"><dt className="text-zinc-600">Exchange rate</dt><dd className="text-right font-medium text-zinc-900">1 USD = {quote.currencySymbol}{quote.exchangeRate} {quote.currency}</dd></div><div className="flex justify-between gap-4"><dt className="text-zinc-600">Converted plan amount</dt><dd className="font-medium text-zinc-900">{money(quote.amount, quote)}</dd></div><div className="flex justify-between gap-4"><dt className="text-zinc-600">Platform charge ({quote.platformPercent}%)</dt><dd className="font-medium text-zinc-900">{money(quote.platformCharge, quote)}</dd></div><div className="flex justify-between gap-4 border-t border-zinc-200 pt-4"><dt className="font-semibold text-zinc-950">Total / month</dt><dd className="text-right text-lg font-bold text-zinc-950">{money(quote.total, quote)} <span className="text-xs font-medium text-zinc-500">{quote.currency}</span></dd></div></dl></section>;
+  return <section aria-labelledby="review-total-title" className="py-6"><h3 id="review-total-title" className="text-sm font-semibold text-zinc-950">Payment summary</h3><dl className="mt-4 space-y-3 text-sm"><div className="flex justify-between gap-4"><dt className="text-zinc-600">One-time payment</dt><dd className="font-medium text-zinc-900">{quote.currencySymbol}{quote.formattedPrice} {quote.currency}</dd></div><div className="flex justify-between gap-4 border-t border-zinc-200 pt-4"><dt className="font-semibold text-zinc-950">Due now</dt><dd className="text-right text-lg font-bold text-zinc-950">{quote.currencySymbol}{quote.formattedPrice} <span className="text-xs font-medium text-zinc-500">{quote.currency}</span></dd></div></dl></section>;
 }
 
-type RazorpayResult = { razorpay_payment_id: string; razorpay_signature: string };
-type RazorpayOptions = { key: string; subscription_id: string; name: string; description: string; prefill: { name: string; email: string; contact: string }; handler: (result: RazorpayResult) => void; modal: { ondismiss: () => void }; theme: { color: string } };
+type RazorpayResult = { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string };
+type RazorpayOptions = { key: string; order_id: string; name: string; description: string; prefill: { name: string; email: string; contact: string }; handler: (result: RazorpayResult) => void; modal: { ondismiss: () => void }; theme: { color: string } };
 declare global { interface Window { Razorpay?: new (options: RazorpayOptions) => { open(): void } } }
 
 async function loadRazorpay(): Promise<void> {
@@ -140,7 +139,7 @@ export default function BillingFlow({ view, plan, navigate, onPlans, onSignIn, o
       if (controller.signal.aborted) return;
       if (response.status === 401) setNeedsSignIn(true);
       if (!response.ok) throw new Error(result.error || 'Unable to prepare your review. Please try again.');
-      if (result.plan !== validPlan || typeof result.currency !== 'string' || !/^[A-Z]{3}$/.test(result.currency) || typeof result.currencySymbol !== 'string' || !result.currencySymbol || !Number.isInteger(result.minorUnits) || result.minorUnits < 0 || result.minorUnits > 3 || !Number.isFinite(result.exchangeRate) || !Number.isFinite(result.platformPercent) || !Number.isSafeInteger(result.usdCents) || !Number.isSafeInteger(result.amount) || !Number.isSafeInteger(result.platformCharge) || !Number.isSafeInteger(result.total) || typeof result.quoteId !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(result.startDate)) throw new Error('Unable to verify your plan details. Please try again.');
+      if (result.plan !== validPlan || typeof result.currency !== 'string' || !/^[A-Z]{3}$/.test(result.currency) || typeof result.currencySymbol !== 'string' || !result.currencySymbol || !Number.isFinite(result.price) || result.price <= 0 || typeof result.formattedPrice !== 'string' || !result.formattedPrice || typeof result.quoteId !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(result.startDate)) throw new Error('Unable to verify your plan details. Please try again.');
       setQuote(result as Quote);
       navigate('review', validPlan);
     } catch (cause) {
@@ -162,17 +161,17 @@ export default function BillingFlow({ view, plan, navigate, onPlans, onSignIn, o
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Unable to start checkout.');
-      if (typeof result.keyId !== 'string' || typeof result.subscriptionId !== 'string' || typeof result.name !== 'string' || typeof result.email !== 'string' || typeof result.contact !== 'string') throw new Error('Unable to start checkout.');
+      if (typeof result.keyId !== 'string' || typeof result.orderId !== 'string' || typeof result.name !== 'string' || typeof result.email !== 'string' || typeof result.contact !== 'string') throw new Error('Unable to start checkout.');
       await loadRazorpay();
       const Razorpay = window.Razorpay;
       if (!Razorpay) throw new Error('Unable to load payment checkout.');
       const checkout = new Razorpay({
-        key: result.keyId, subscription_id: result.subscriptionId, name: 'Icons Gallery', description: `${activeQuote.plan === 'gold' ? 'Gold' : 'Platinum'} monthly subscription`,
+        key: result.keyId, order_id: result.orderId, name: 'Codewix', description: `${activeQuote.plan === 'gold' ? 'Gold' : 'Platinum'} one-time payment`,
         prefill: { name: result.name, email: result.email, contact: result.contact }, theme: { color: '#172554' },
         handler: payment => {
           void fetch('/api/auth/payment-verify', {
             method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ paymentId: payment.razorpay_payment_id, signature: payment.razorpay_signature }), signal: AbortSignal.timeout(15000),
+            body: JSON.stringify({ orderId: payment.razorpay_order_id, paymentId: payment.razorpay_payment_id, signature: payment.razorpay_signature }), signal: AbortSignal.timeout(15000),
           }).catch(() => {}).finally(onPaymentReturn);
         },
         modal: { ondismiss: onPaymentReturn },
@@ -189,9 +188,9 @@ export default function BillingFlow({ view, plan, navigate, onPlans, onSignIn, o
       <div className="mx-auto w-full max-w-3xl">
         <button type="button" disabled={busy} onClick={() => view === 'review' && validPlan ? navigate('billing', validPlan) : onPlans()} className="mb-7 inline-flex items-center gap-2 text-sm font-medium text-zinc-600 hover:text-blue-950 disabled:opacity-50"><ArrowLeft className="h-4 w-4" aria-hidden="true" /> {view === 'review' && validPlan ? 'Back to billing' : 'Back to plans'}</button>
         <div className="border-b border-zinc-200 pb-6">
-          <p className="mb-2 text-xs font-semibold uppercase text-blue-800">Subscription &amp; Billing</p>
-          <h2 className="text-2xl font-bold text-zinc-950">{view === 'billing' ? 'Billing details' : 'Review your subscription'}</h2>
-          <p className="mt-2 text-sm text-zinc-600">{validPlan ? `${validPlan === 'gold' ? 'Gold' : 'Platinum'} monthly plan` : 'Select a plan to continue.'}</p>
+          <p className="mb-2 text-xs font-semibold uppercase text-blue-800">Plans &amp; Payments</p>
+          <h2 className="text-2xl font-bold text-zinc-950">{view === 'billing' ? 'Billing details' : 'Review your payment'}</h2>
+          <p className="mt-2 text-sm text-zinc-600">{validPlan ? `${validPlan === 'gold' ? 'Gold' : 'Platinum'} plan · one-time payment` : 'Select a plan to continue.'}</p>
         </div>
         {!validPlan ? <button type="button" onClick={onPlans} className={`${buttonClass} mt-7 bg-blue-950 text-white hover:bg-blue-900`}>Choose a plan</button> : view === 'billing' ? (
           <form onSubmit={requestQuote} noValidate className="py-7">
@@ -215,11 +214,11 @@ export default function BillingFlow({ view, plan, navigate, onPlans, onSignIn, o
             <div className="mt-6 flex flex-wrap gap-3"><button type="submit" disabled={busy || loadingDetails || loadingCountries || !!countryError} className={`${buttonClass} bg-blue-950 text-white hover:bg-blue-900`}>{busy && <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />}{busy ? 'Preparing review...' : 'Continue'}</button>{needsSignIn && <button type="button" onClick={onSignIn} className={`${buttonClass} border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100`}>Sign in</button>}</div>
           </form>
         ) : !activeQuote ? (
-          <div className="py-7"><p className="text-sm text-zinc-600">Enter your billing details to review your subscription.</p><button type="button" onClick={() => navigate('billing', validPlan)} className={`${buttonClass} mt-5 bg-blue-950 text-white hover:bg-blue-900`}>Enter billing details</button></div>
+          <div className="py-7"><p className="text-sm text-zinc-600">Enter your billing details to see the final price for your country.</p><button type="button" onClick={() => navigate('billing', validPlan)} className={`${buttonClass} mt-5 bg-blue-950 text-white hover:bg-blue-900`}>Enter billing details</button></div>
         ) : (
           <div className="py-7">
             <section aria-labelledby="review-plan-title" className="border-b border-zinc-200 pb-6">
-              <div className="flex flex-wrap items-start justify-between gap-4"><div><h3 id="review-plan-title" className="text-base font-semibold text-zinc-950">{activeQuote.plan === 'gold' ? 'Gold' : 'Platinum'} plan</h3><p className="mt-1 text-sm text-zinc-600">Monthly subscription</p></div><p className="text-sm text-zinc-600">Estimated start date: <span className="font-semibold text-zinc-900">{new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${activeQuote.startDate}T00:00:00Z`))}</span></p></div>
+              <div className="flex flex-wrap items-start justify-between gap-4"><div><h3 id="review-plan-title" className="text-base font-semibold text-zinc-950">{activeQuote.plan === 'gold' ? 'Gold' : 'Platinum'} plan</h3><p className="mt-1 text-sm text-zinc-600">One month of access · pay once</p></div><p className="text-sm text-zinc-600">Estimated start date: <span className="font-semibold text-zinc-900">{new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${activeQuote.startDate}T00:00:00Z`))}</span></p></div>
             </section>
             <section aria-labelledby="review-billing-title" className="border-b border-zinc-200 py-6"><div className="flex items-start justify-between gap-4"><div className="min-w-0"><h3 id="review-billing-title" className="text-sm font-semibold text-zinc-950">Billing details</h3><p className="mt-2 break-words text-sm text-zinc-700">{firstName.trim()} {lastName.trim()}</p><p className="mt-1 break-all text-sm text-zinc-600">{email}</p><p className="mt-1 break-words text-sm text-zinc-600">{selectedCountry?.mobile_code ?? ''} {phone}</p><p className="mt-1 break-words text-sm text-zinc-600">{[addressLine1, addressLine2, city, region, postalCode, selectedCountry?.country_name].map(value => value?.trim()).filter(Boolean).join(', ')}</p></div><button type="button" onClick={() => navigate('billing', validPlan)} className="shrink-0 text-sm font-semibold text-blue-800 hover:underline">Edit</button></div></section>
             <PaymentSummary quote={activeQuote} />

@@ -137,10 +137,10 @@ export default function AuthFlow({ view, navigate, onAuthenticated }: AuthFlowPr
           <ArrowLeft className="w-4 h-4" aria-hidden="true" /> Back to generator
         </button>
         <div className="bg-white border border-zinc-200 rounded-lg p-6 sm:p-8 shadow-sm">
-          <div className="w-10 h-10 rounded-md bg-blue-950 text-white flex items-center justify-center font-bold text-sm mb-6">IG</div>
+          <div className="w-10 h-10 rounded-md bg-blue-950 text-white flex items-center justify-center font-bold text-sm mb-6">CW</div>
           <h2 className="text-2xl font-bold text-zinc-950">{title}</h2>
           <p className="mt-2 text-sm text-zinc-600">
-            {view === 'verify-email' ? (email ? <>Enter the 6-digit code for <strong className="break-all">{email}</strong>.</> : 'Start again to request a code.') : view === 'new-password' ? 'Choose a new password.' : view === 'forgot-password' ? 'Enter your email address to continue.' : view === 'signup' ? 'Join Icons Gallery.' : 'Welcome back to Icons Gallery.'}
+            {view === 'verify-email' ? (email ? <>Enter the 6-digit code for <strong className="break-all">{email}</strong>.</> : 'Start again to request a code.') : view === 'new-password' ? 'Choose a new password.' : view === 'forgot-password' ? 'Enter your email address to continue.' : view === 'signup' ? 'Join Codewix.' : 'Welcome back to Codewix.'}
           </p>
           <form className="mt-6 space-y-5" noValidate onSubmit={submit}>
             {view === 'signup' && <div><label htmlFor="account-name" className={labelClass}>Name</label><input id="account-name" name="name" autoComplete="name" maxLength={100} value={name} onChange={event => setName(event.target.value)} className={fieldClass} /></div>}
@@ -172,7 +172,7 @@ export default function AuthFlow({ view, navigate, onAuthenticated }: AuthFlowPr
             <button type="submit" disabled={busy} className="w-full h-11 rounded-md bg-blue-950 hover:bg-blue-900 text-white text-sm font-semibold transition-colors disabled:opacity-60 flex items-center justify-center gap-2">{busy && <LoaderCircle className="w-4 h-4 animate-spin" aria-hidden="true" />}{busy ? loading : button}</button>
           </form>
           <div className="mt-6 pt-5 border-t border-zinc-100 text-sm text-zinc-600">
-            {view === 'login' ? <>New to Icons Gallery? <button type="button" onClick={() => go('signup')} className="font-semibold text-blue-800 hover:underline">Create account</button></> : <>Already have an account? <button type="button" onClick={() => go('login')} className="font-semibold text-blue-800 hover:underline">Sign in</button></>}
+            {view === 'login' ? <>New to Codewix? <button type="button" onClick={() => go('signup')} className="font-semibold text-blue-800 hover:underline">Create account</button></> : <>Already have an account? <button type="button" onClick={() => go('login')} className="font-semibold text-blue-800 hover:underline">Sign in</button></>}
           </div>
         </div>
       </div>

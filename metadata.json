@@ -1,5 +1,5 @@
 {
-  "name": "Icons Gallery",
+  "name": "Codewix",
   "description": "Professional AI-powered icon generator and batch exporter with multiple art styles, dimensions, and formats.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

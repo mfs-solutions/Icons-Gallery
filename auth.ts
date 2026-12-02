@@ -1,8 +1,7 @@
 import { createClient, type Session, type SupabaseClient, type User } from '@supabase/supabase-js';
 import { clearSessionCookie, readSession, sessionCookie } from './authSession.ts';
-import { createSubscription, verifyCheckoutSignature, verifyPlan, verifySubscriptionPayment } from './razorpay.ts';
+import { createOrder, toRazorpayAmount, verifyCheckoutSignature, verifyOrderPayment } from './razorpay.ts';
 import { finishDeletion } from './accountDeletion.ts';
-import { calculateBillingPrice, type CountryPricing } from './billingPricing.ts';
 import { isSupportedCountry, parsePhoneNumberFromString, type CountryCode, type PhoneNumber } from 'libphonenumber-js/max';
 
 interface Statement {
@@ -19,8 +18,6 @@ interface AuthEnv {
   AUTH_SESSION_KEY?: string;
   RAZORPAY_KEY_ID?: string;
   RAZORPAY_KEY_SECRET?: string;
-  RAZORPAY_GOLD_PLAN_ID?: string;
-  RAZORPAY_PLATINUM_PLAN_ID?: string;
   RAZORPAY_CHECKOUT_ENABLED?: string;
   RAZORPAY_WEBHOOK_SECRET?: string;
   AUTH_RATE_GATE?: { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } };
@@ -140,7 +137,7 @@ export async function handleAuth(request: Request, env: AuthEnv): Promise<Respon
   if (action === 'billing-quote' && (!fields(input, ['plan', 'firstName', 'lastName', 'country', 'phone', 'addressLine1', 'addressLine2', 'city', 'state', 'postalCode']) || (input.plan !== 'gold' && input.plan !== 'platinum') || !billingLineValid(input.firstName, 100) || !billingLineValid(input.lastName, 100) || typeof input.country !== 'string' || !isSupportedCountry(input.country) || typeof input.phone !== 'string' || input.phone.length > 40 || !billingLineValid(input.addressLine1, 200) || !billingLineValid(input.addressLine2, 200, false) || !billingLineValid(input.city, 100) || !billingLineValid(input.state, 100, false) || !billingLineValid(input.postalCode, 32, false))) return reply({ error: 'Enter valid billing details, including your country, phone, address, and city.' }, 400);
   if (action === 'payment-status' && !fields(input, [])) return reply({ error: 'Invalid request.' }, 400);
   if (action === 'payment-checkout' && (!fields(input, ['quoteId']) || typeof input.quoteId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(input.quoteId))) return reply({ error: 'Invalid payment request.' }, 400);
-  if (action === 'payment-verify' && (!fields(input, ['paymentId', 'signature']) || typeof input.paymentId !== 'string' || !/^pay_[A-Za-z0-9]+$/.test(input.paymentId) || typeof input.signature !== 'string' || !/^[a-fA-F0-9]{64}$/.test(input.signature))) return reply({ error: 'Invalid payment verification request.' }, 400);
+  if (action === 'payment-verify' && (!fields(input, ['orderId', 'paymentId', 'signature']) || typeof input.orderId !== 'string' || !/^order_[A-Za-z0-9]+$/.test(input.orderId) || typeof input.paymentId !== 'string' || !/^pay_[A-Za-z0-9]+$/.test(input.paymentId) || typeof input.signature !== 'string' || !/^[a-fA-F0-9]{64}$/.test(input.signature))) return reply({ error: 'Invalid payment verification request.' }, 400);
   if (action === 'support-ticket' && (!fields(input, ['email', 'issue']) || !emailValid(input.email) || !billingFieldValid(input.issue, 2000))) return reply({ error: 'Enter a valid email address and describe your issue (up to 2000 characters).' }, 400);
   if (action === 'profile' && (!fields(input, ['name']) || !billingFieldValid(input.name, 100) || input.name.trim().length < 2)) return reply({ error: 'Enter a valid name between 2 and 100 characters.' }, 400);
   if (action === 'delete-account' && (!fields(input, ['reason']) || typeof input.reason !== 'string' || input.reason.length > 2000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(input.reason))) return reply({ error: 'Enter a valid reason of up to 2000 characters.' }, 400);
@@ -236,11 +233,24 @@ export async function handleAuth(request: Request, env: AuthEnv): Promise<Respon
       if (!current) return reply({ error: 'Please sign in to continue.' }, 401, [clearSessionCookie('account')]);
       if (!emailValid(current.user.email)) return reply({ error: 'Unable to verify your account email.' }, 503);
       const country = input.country as CountryCode;
-      const countryRow = await database(env).prepare('SELECT mobile_code, exchange_rate, platform_charge, currency_code_3, currency_symbol FROM countries WHERE iso_code_2 = ?').bind(country).first<CountryPricing & { mobile_code: string | null }>();
-      const phone = typeof countryRow?.mobile_code === 'string' ? billingPhone(country, input.phone as string, countryRow.mobile_code) : undefined;
+      const countryRow = await database(env).prepare('SELECT mobile_code, currency_code_3, currency_symbol, final_gold_price, final_platinum_price FROM countries WHERE iso_code_2 = ?').bind(country).first<{ mobile_code: string | null; currency_code_3: string | null; currency_symbol: string | null; final_gold_price: number | null; final_platinum_price: number | null }>();
+      if (!countryRow) return reply({ error: 'Pricing is unavailable for the selected country.' }, 503);
+      const phone = typeof countryRow.mobile_code === 'string' ? billingPhone(country, input.phone as string, countryRow.mobile_code) : undefined;
       if (!phone) return reply({ error: 'Enter a valid phone number for the selected country.' }, 400);
-      let pricing: ReturnType<typeof calculateBillingPrice>;
-      try { pricing = calculateBillingPrice(input.plan === 'gold' ? 300 : 1000, countryRow!); }
+      const price = input.plan === 'gold' ? countryRow.final_gold_price : countryRow.final_platinum_price;
+      let pricing: { currency: string; currencySymbol: string; price: number; formattedPrice: string; amount: number };
+      try {
+        if (!countryRow.currency_code_3 || !countryRow.currency_symbol?.trim() || typeof price !== 'number' || !Number.isFinite(price) || price <= 0) throw new Error('Invalid country price');
+        const currency = countryRow.currency_code_3;
+        const minorUnits = new Intl.NumberFormat('en', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits;
+        pricing = {
+          currency,
+          currencySymbol: countryRow.currency_symbol,
+          price,
+          formattedPrice: new Intl.NumberFormat('en', { minimumFractionDigits: minorUnits, maximumFractionDigits: minorUnits }).format(price),
+          amount: toRazorpayAmount(price, currency),
+        };
+      }
       catch { return reply({ error: 'Pricing is unavailable for the selected country.' }, 503); }
       const quoteId = crypto.randomUUID();
       const quoteTime = Date.now();
@@ -250,8 +260,8 @@ export async function handleAuth(request: Request, env: AuthEnv): Promise<Respon
       const state = (input.state as string).trim();
       const postalCode = (input.postalCode as string).trim();
       const address = [addressLine1, addressLine2, city, state, postalCode, country].filter(Boolean).join(', ');
-      const saved = await database(env).prepare("INSERT INTO billing_profiles (user_id, first_name, last_name, address, plan, updated_at, country, phone_e164, address_line1, address_line2, city, state, postal_code, quote_id, quote_currency, quote_total, quote_time) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM auth_accounts WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = ? AND state = 'pending') ON CONFLICT(user_id) DO UPDATE SET first_name = excluded.first_name, last_name = excluded.last_name, address = excluded.address, plan = excluded.plan, updated_at = excluded.updated_at, country = excluded.country, phone_e164 = excluded.phone_e164, address_line1 = excluded.address_line1, address_line2 = excluded.address_line2, city = excluded.city, state = excluded.state, postal_code = excluded.postal_code, quote_id = excluded.quote_id, quote_currency = excluded.quote_currency, quote_total = excluded.quote_total, quote_time = excluded.quote_time RETURNING user_id")
-        .bind(current.user.id, (input.firstName as string).trim(), (input.lastName as string).trim(), address, input.plan as string, quoteTime, country, phone.number, addressLine1, addressLine2, city, state, postalCode, quoteId, pricing.currency, pricing.total, quoteTime, current.user.id, current.user.id).first<{ user_id: string }>();
+      const saved = await database(env).prepare("INSERT INTO billing_profiles (user_id, first_name, last_name, address, plan, updated_at, country, phone_e164, address_line1, address_line2, city, state, postal_code, quote_id, quote_currency, quote_price, quote_total, quote_time) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM auth_accounts WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = ? AND state = 'pending') ON CONFLICT(user_id) DO UPDATE SET first_name = excluded.first_name, last_name = excluded.last_name, address = excluded.address, plan = excluded.plan, updated_at = excluded.updated_at, country = excluded.country, phone_e164 = excluded.phone_e164, address_line1 = excluded.address_line1, address_line2 = excluded.address_line2, city = excluded.city, state = excluded.state, postal_code = excluded.postal_code, quote_id = excluded.quote_id, quote_currency = excluded.quote_currency, quote_price = excluded.quote_price, quote_total = excluded.quote_total, quote_time = excluded.quote_time RETURNING user_id")
+        .bind(current.user.id, (input.firstName as string).trim(), (input.lastName as string).trim(), address, input.plan as string, quoteTime, country, phone.number, addressLine1, addressLine2, city, state, postalCode, quoteId, pricing.currency, pricing.price, pricing.amount, quoteTime, current.user.id, current.user.id).first<{ user_id: string }>();
       if (!saved) return reply({ error: 'Billing details cannot be saved for this account.' }, 409);
       return reply({ plan: input.plan, ...pricing, quoteId, startDate: new Date().toISOString().slice(0, 10) }, 200, [await sessionCookie(current.session, 'account', secret)]);
     }
@@ -267,41 +277,57 @@ export async function handleAuth(request: Request, env: AuthEnv): Promise<Respon
       if (!current) return reply({ error: 'Please sign in to check your payment.' }, 401, [clearSessionCookie('account')]);
       if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) return reply({ error: 'Payment verification is not configured.' }, 503);
       const config = { keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET };
-      type Checkout = { reference: string; user_id: string; plan: 'gold' | 'platinum'; plan_id: string; amount: number; currency: string; subscription_id: string | null; state: string };
-      let checkout = await database(env).prepare('SELECT reference, user_id, plan, plan_id, amount, currency, subscription_id, state FROM subscription_checkouts WHERE user_id = ?').bind(current.user.id).first<Checkout>();
+      type PaymentOrder = { reference: string; user_id: string; quote_id: string; plan: 'gold' | 'platinum'; price: number; amount: number; currency: string; state: string; order_id: string | null; payment_id: string | null; start_date: string | null; created_at: number; updated_at: number };
       if (action === 'payment-checkout') {
-        if (env.RAZORPAY_CHECKOUT_ENABLED !== 'true' || !env.RAZORPAY_WEBHOOK_SECRET) return reply({ error: 'Subscriptions are not available yet.' }, 503);
-        const billing = await database(env).prepare('SELECT plan, first_name, last_name, phone_e164, quote_id, quote_currency, quote_total, quote_time FROM billing_profiles WHERE user_id = ?').bind(current.user.id).first<{ plan: 'gold' | 'platinum'; first_name: string; last_name: string; phone_e164: string; quote_id: string; quote_currency: string; quote_total: number; quote_time: number }>();
+        if (env.RAZORPAY_CHECKOUT_ENABLED !== 'true' || !env.RAZORPAY_WEBHOOK_SECRET) return reply({ error: 'One-time payments are not available yet.' }, 503);
+        const billing = await database(env).prepare('SELECT plan, first_name, last_name, phone_e164, quote_id, quote_currency, quote_price, quote_total, quote_time FROM billing_profiles WHERE user_id = ?').bind(current.user.id).first<{ plan: 'gold' | 'platinum'; first_name: string; last_name: string; phone_e164: string; quote_id: string; quote_currency: string; quote_price: number; quote_total: number; quote_time: number }>();
         if (!billing || (billing.plan !== 'gold' && billing.plan !== 'platinum')) return reply({ error: 'Complete billing details before continuing.' }, 400);
-        if (billing.quote_id !== input.quoteId || !/^[A-Z]{3}$/.test(billing.quote_currency) || !Number.isSafeInteger(billing.quote_total) || billing.quote_total <= 0 || !Number.isSafeInteger(billing.quote_time) || billing.quote_time > Date.now() || Date.now() - billing.quote_time > 900000) return reply({ error: 'Your payment summary expired or changed. Please review it again.' }, 409);
-        if (!checkout) {
-          const planId = billing.plan === 'gold' ? env.RAZORPAY_GOLD_PLAN_ID : env.RAZORPAY_PLATINUM_PLAN_ID;
-          if (!planId) return reply({ error: 'Subscriptions are not configured.' }, 503);
-          const amount = billing.quote_total;
-          try { await verifyPlan(config, planId, amount, billing.quote_currency); }
-          catch { return reply({ error: 'Payment is not configured for this currency and amount.' }, 503); }
-          const reference = crypto.randomUUID();
-          checkout = await database(env).prepare("INSERT INTO subscription_checkouts (reference, user_id, plan, plan_id, amount, currency, state, created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?, 'creating', ?, ? WHERE NOT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = ? AND state = 'pending') AND EXISTS (SELECT 1 FROM billing_profiles WHERE user_id = ? AND quote_id = ? AND quote_currency = ? AND quote_total = ? AND quote_time >= ?) ON CONFLICT(user_id) DO NOTHING RETURNING reference, user_id, plan, plan_id, amount, currency, subscription_id, state")
-            .bind(reference, current.user.id, billing.plan, planId, amount, billing.quote_currency, Date.now(), Date.now(), current.user.id, current.user.id, billing.quote_id, billing.quote_currency, billing.quote_total, Date.now() - 900000).first<Checkout>();
-          if (!checkout) return reply({ error: 'A subscription request is already in progress. Please check its status.' }, 409);
-          const subscriptionId = await createSubscription(config, planId, reference);
-          const saved = await database(env).prepare("UPDATE subscription_checkouts SET subscription_id = ?, state = 'created', updated_at = ? WHERE reference = ? AND state = 'creating' RETURNING reference, user_id, plan, plan_id, amount, currency, subscription_id, state").bind(subscriptionId, Date.now(), reference).first<Checkout>();
-          if (!saved) throw new Error('Unable to persist subscription');
-          checkout = saved;
+        if (billing.quote_id !== input.quoteId || !/^[A-Z]{3}$/.test(billing.quote_currency) || !Number.isFinite(billing.quote_price) || billing.quote_price <= 0 || !Number.isSafeInteger(billing.quote_total) || billing.quote_total <= 0 || !Number.isSafeInteger(billing.quote_time) || billing.quote_time > Date.now() || Date.now() - billing.quote_time > 900000) return reply({ error: 'Your payment summary expired or changed. Please review it again.' }, 409);
+        let expectedAmount: number;
+        try { expectedAmount = toRazorpayAmount(billing.quote_price, billing.quote_currency); }
+        catch { return reply({ error: 'The final price is invalid for this currency.' }, 503); }
+        if (expectedAmount !== billing.quote_total) return reply({ error: 'Your payment summary changed. Please review it again.' }, 409);
+        let paymentOrder = await database(env).prepare('SELECT reference, user_id, quote_id, plan, price, amount, currency, state, order_id, payment_id, start_date, created_at, updated_at FROM payment_orders WHERE user_id = ? AND quote_id = ?').bind(current.user.id, billing.quote_id).first<PaymentOrder>();
+        if (paymentOrder?.state === 'success') return reply({ error: 'This payment has already been completed.' }, 409);
+        if (paymentOrder?.order_id && (paymentOrder.state === 'created' || paymentOrder.state === 'pending')) {
+          return reply({ keyId: config.keyId, orderId: paymentOrder.order_id, name: `${billing.first_name} ${billing.last_name}`, email: current.user.email ?? '', contact: billing.phone_e164 }, 200, [await sessionCookie(current.session, 'account', secret)]);
         }
-        if (checkout.state !== 'created' || !checkout.subscription_id) return reply({ error: 'Your subscription request requires review. Please contact support before trying again.' }, 409);
-        if (checkout.plan !== billing.plan || checkout.amount !== billing.quote_total || checkout.currency !== billing.quote_currency) return reply({ error: 'A different subscription is already in progress. Please contact support.' }, 409);
-        return reply({ keyId: config.keyId, subscriptionId: checkout.subscription_id, name: `${billing.first_name} ${billing.last_name}`, email: current.user.email ?? '', contact: billing.phone_e164 }, 200, [await sessionCookie(current.session, 'account', secret)]);
+        const retryCutoff = Date.now() - 60000;
+        const reference = crypto.randomUUID();
+        const now = Date.now();
+        paymentOrder = paymentOrder
+          ? await database(env).prepare("UPDATE payment_orders SET reference = ?, plan = ?, price = ?, amount = ?, currency = ?, order_id = NULL, payment_id = NULL, state = 'creating', start_date = NULL, created_at = ?, updated_at = ? WHERE user_id = ? AND quote_id = ? AND (state = 'failed' OR (state = 'creating' AND updated_at <= ?)) AND NOT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = ? AND state = 'pending') AND EXISTS (SELECT 1 FROM billing_profiles WHERE user_id = ? AND quote_id = ? AND quote_currency = ? AND quote_price = ? AND quote_time >= ?) RETURNING reference, user_id, quote_id, plan, price, amount, currency, state, order_id, payment_id, start_date, created_at, updated_at")
+            .bind(reference, billing.plan, billing.quote_price, expectedAmount, billing.quote_currency, now, now, current.user.id, billing.quote_id, retryCutoff, current.user.id, current.user.id, billing.quote_id, billing.quote_currency, billing.quote_price, now - 900000).first<PaymentOrder>()
+          : await database(env).prepare("INSERT INTO payment_orders (reference, user_id, quote_id, plan, price, amount, currency, state, created_at, updated_at) SELECT ?, ?, ?, ?, ?, ?, ?, 'creating', ?, ? WHERE NOT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = ? AND state = 'pending') AND EXISTS (SELECT 1 FROM billing_profiles WHERE user_id = ? AND quote_id = ? AND quote_currency = ? AND quote_price = ? AND quote_time >= ?) ON CONFLICT(user_id, quote_id) DO NOTHING RETURNING reference, user_id, quote_id, plan, price, amount, currency, state, order_id, payment_id, start_date, created_at, updated_at")
+            .bind(reference, current.user.id, billing.quote_id, billing.plan, billing.quote_price, expectedAmount, billing.quote_currency, now, now, current.user.id, current.user.id, billing.quote_id, billing.quote_currency, billing.quote_price, now - 900000).first<PaymentOrder>();
+        if (!paymentOrder) return reply({ error: 'A payment request is already being prepared. Please check again shortly.' }, 409);
+        try {
+          const orderId = await createOrder(config, expectedAmount, billing.quote_currency, reference, billing.plan);
+          const saved = await database(env).prepare("UPDATE payment_orders SET order_id = ?, state = 'created', updated_at = ? WHERE reference = ? AND state = 'creating' RETURNING reference, user_id, quote_id, plan, price, amount, currency, state, order_id, payment_id, start_date, created_at, updated_at").bind(orderId, Date.now(), reference).first<PaymentOrder>();
+          if (!saved) throw new Error('Unable to persist payment order');
+          paymentOrder = saved;
+        } catch {
+          await database(env).prepare("UPDATE payment_orders SET state = 'failed', updated_at = ? WHERE reference = ? AND state = 'creating'").bind(Date.now(), reference).run();
+          return reply({ error: 'Unable to start payment. Please try again.' }, 503);
+        }
+        return reply({ keyId: config.keyId, orderId: paymentOrder.order_id, name: `${billing.first_name} ${billing.last_name}`, email: current.user.email ?? '', contact: billing.phone_e164 }, 200, [await sessionCookie(current.session, 'account', secret)]);
       }
-      if (!checkout?.subscription_id) return reply({ error: 'No verifiable payment was found. Please contact support.' }, 404);
-      if (action === 'payment-verify' && !await verifyCheckoutSignature(config, checkout.subscription_id, input.paymentId as string, input.signature as string)) return reply({ error: 'Payment signature could not be verified.' }, 400);
-      const result = await verifySubscriptionPayment(config, checkout.subscription_id, checkout.plan_id, checkout.amount, checkout.currency);
-      if (action === 'payment-verify' && result.status === 'success' && result.paymentId !== input.paymentId) return reply({ error: 'Payment could not be matched to the subscription.' }, 400);
+      const paymentOrder = action === 'payment-verify'
+        ? await database(env).prepare('SELECT reference, user_id, quote_id, plan, price, amount, currency, state, order_id, payment_id, start_date, created_at, updated_at FROM payment_orders WHERE user_id = ? AND order_id = ?').bind(current.user.id, input.orderId as string).first<PaymentOrder>()
+        : await database(env).prepare('SELECT reference, user_id, quote_id, plan, price, amount, currency, state, order_id, payment_id, start_date, created_at, updated_at FROM payment_orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 1').bind(current.user.id).first<PaymentOrder>();
+      if (!paymentOrder) return reply({ error: 'No verifiable payment was found. Please start checkout again.' }, 404);
+      if (!paymentOrder.order_id) return reply({ status: paymentOrder.state === 'failed' ? 'failed' : 'pending' }, 200, [await sessionCookie(current.session, 'account', secret)]);
+      if (action === 'payment-verify' && !await verifyCheckoutSignature(config, paymentOrder.order_id, input.paymentId as string, input.signature as string)) return reply({ error: 'Payment signature could not be verified.' }, 400);
+      const result = paymentOrder.state === 'success'
+        ? await verifyOrderPayment(config, paymentOrder.order_id, paymentOrder.amount, paymentOrder.currency, paymentOrder.payment_id ?? undefined)
+        : action === 'payment-verify'
+          ? await verifyOrderPayment(config, paymentOrder.order_id, paymentOrder.amount, paymentOrder.currency, input.paymentId as string)
+          : await verifyOrderPayment(config, paymentOrder.order_id, paymentOrder.amount, paymentOrder.currency, paymentOrder.payment_id ?? undefined);
       if (result.status === 'success') {
-        await database(env).prepare("UPDATE subscription_checkouts SET state = 'active', payment_id = ?, start_date = ?, updated_at = ? WHERE user_id = ?").bind(result.paymentId, result.startDate, Date.now(), current.user.id).run();
-        return reply({ status: 'success', plan: checkout.plan, startDate: result.startDate }, 200, [await sessionCookie(current.session, 'account', secret)]);
+        await database(env).prepare("UPDATE payment_orders SET state = 'success', payment_id = ?, start_date = ?, updated_at = ? WHERE reference = ?").bind(result.paymentId, result.startDate, Date.now(), paymentOrder.reference).run();
+        return reply({ status: 'success', plan: paymentOrder.plan, startDate: result.startDate }, 200, [await sessionCookie(current.session, 'account', secret)]);
       }
-      await database(env).prepare('UPDATE subscription_checkouts SET state = ?, updated_at = ? WHERE user_id = ?').bind(result.status, Date.now(), current.user.id).run();
+      await database(env).prepare('UPDATE payment_orders SET state = ?, updated_at = ? WHERE reference = ?').bind(result.status, Date.now(), paymentOrder.reference).run();
       return reply({ status: result.status }, 200, [await sessionCookie(current.session, 'account', secret)]);
     }
     if (action === 'new-password') {

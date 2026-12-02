@@ -15,5 +15,5 @@ test('legal pages link to all policies and show the supplied business contacts',
 
 test('refund policy states the agreed windows and payment basis', () => {
   const html = renderToStaticMarkup(<LegalPages view="refund-policy" navigate={() => {}} />);
-  for (const term of ['Within 12 hours', '100%', 'After 12 hours, up to 15 days', '55% (45% deduction)', 'After 15 days, up to 20 days', '25% (75% deduction)', 'After 20 days', 'No refund', 'including tax', 'two working days', 'not from later monthly renewals']) assert.ok(html.includes(term), term);
+  for (const term of ['Within 12 hours', '100%', 'After 12 hours, up to 15 days', '55% (45% deduction)', 'After 15 days, up to 20 days', '25% (75% deduction)', 'After 20 days', 'No refund', 'including tax', 'two working days', 'do not renew automatically']) assert.ok(html.includes(term), term);
 });
