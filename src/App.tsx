@@ -6,6 +6,7 @@
 import React, { useState } from 'react';
 import JSZip from 'jszip';
 import { Download, Sparkles } from 'lucide-react';
+import { availableBackgrounds, availableFormats, backgroundForFormat, formatForStyle, type ExportBackground, type ExportFormat } from './exportOptions';
 
 interface IconCandidate {
   id: string;
@@ -24,6 +25,7 @@ interface IconCandidate {
 
 interface KeywordGroup {
   keyword: string;
+  style: string;
   icons: IconCandidate[];
   visibleCount: number;
   status: 'searching' | 'success' | 'error';
@@ -45,19 +47,6 @@ const RESOLUTIONS = [
   { value: 1000, label: '1000 × 1000 px' },
 ];
 
-const BACKGROUNDS = [
-  { value: 'transparent', label: 'Transparent' },
-  { value: 'white', label: 'Solid White' },
-  { value: 'black', label: 'Solid Black' },
-];
-
-const FORMATS = [
-  { value: 'svg', label: 'SVG' },
-  { value: 'png', label: 'PNG' },
-  { value: 'webp', label: 'WEBP' },
-  { value: 'jpeg', label: 'JPEG' },
-];
-
 const SHOWCASE_ICONS = [
   { name: 'Analytics Core', style: 'Colourful Flat', bg: 'bg-zinc-50', symbol: '📊' },
   { name: 'Secure Vault', style: '3D Illustrations', bg: 'bg-zinc-50', symbol: '🛡️' },
@@ -72,12 +61,14 @@ export default function App() {
   const [inputNames, setInputNames] = useState<string>('Home, Smartphones, Mobile, Laptops, Settings');
   const [selectedStyle, setSelectedStyle] = useState<string>('Colourful Flat Product Illustrations');
   const [dimension, setDimension] = useState<number>(512);
-  const [background, setBackground] = useState<'transparent' | 'white' | 'black'>('transparent');
-  const [format, setFormat] = useState<'png' | 'webp' | 'jpeg' | 'svg'>('png');
+  const [background, setBackground] = useState<ExportBackground>('transparent');
+  const [format, setFormat] = useState<ExportFormat>('png');
   
   const [keywordGroups, setKeywordGroups] = useState<KeywordGroup[]>([]);
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [progressText, setProgressText] = useState<string>('');
+  const [isReprocessing, setIsReprocessing] = useState(false);
+  const [processingError, setProcessingError] = useState('');
 
   const processAsset = (
     source: { svg?: string; base64?: string; mime?: string; type: 'svg' | 'raster' },
@@ -184,6 +175,7 @@ export default function App() {
     
     const initialGroups: KeywordGroup[] = uniqueKeywords.map(kw => ({
       keyword: kw,
+      style: selectedStyle,
       icons: [],
       visibleCount: 10,
       status: 'searching'
@@ -205,6 +197,9 @@ export default function App() {
           body: JSON.stringify({ query: kw, artStyle: selectedStyle })
         });
         const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || 'Library search failed.');
+        }
 
         let iconCandidates: IconCandidate[] = [];
 
@@ -237,7 +232,7 @@ export default function App() {
               ...g,
               icons: iconCandidates,
               status: iconCandidates.length > 0 ? 'success' : 'error',
-              error: iconCandidates.length === 0 ? 'No library icons found for this keyword.' : undefined
+              error: iconCandidates.length === 0 ? `No ${selectedStyle} library icons found for this keyword.` : undefined
             };
           }
           return g;
@@ -284,6 +279,7 @@ export default function App() {
     
     const initialGroups: KeywordGroup[] = uniqueKeywords.map(kw => ({
       keyword: kw,
+      style: selectedStyle,
       icons: [],
       visibleCount: 10,
       status: 'searching'
@@ -359,36 +355,42 @@ export default function App() {
     setProgressText('');
   };
 
-  const handleRecomputeAll = async () => {
-    if (keywordGroups.length === 0) return;
-    const updatedGroups = [...keywordGroups];
-    for (let g of updatedGroups) {
-      for (let icon of g.icons) {
-        if (icon.status === 'success') {
-          try {
-            let processedUrl = '';
-            if (icon.provider !== 'gemini' && icon.svgData) {
-              processedUrl = await processAsset({ type: 'svg', svg: icon.svgData }, dimension, background, format);
-            } else if (icon.rawBase64) {
-              processedUrl = await processAsset({ type: 'raster', base64: icon.rawBase64, mime: icon.mimeType }, dimension, background, format);
-            }
-            if (processedUrl) {
-              icon.processedUrl = processedUrl;
-              icon.mimeType = format === 'svg' ? 'image/svg+xml' : icon.mimeType;
-            }
-          } catch (e) {
-            console.error('Recompute error:', e);
-          }
-        }
-      }
-    }
-    setKeywordGroups(updatedGroups);
-  };
-
   React.useEffect(() => {
-    if (keywordGroups.some(g => g.status === 'success')) {
-      handleRecomputeAll();
-    }
+    const icons = keywordGroups.flatMap(group => group.icons).filter(icon => icon.status === 'success');
+    if (icons.length === 0) return;
+
+    let cancelled = false;
+    setIsReprocessing(true);
+    setProcessingError('');
+    const recompute = async () => {
+      const updates = new Map<string, string | undefined>();
+      let failed = false;
+      for (const icon of icons) {
+        try {
+          if (icon.svgData) {
+            updates.set(icon.id, await processAsset({ type: 'svg', svg: icon.svgData }, dimension, background, format));
+          } else if (icon.rawBase64) {
+            updates.set(icon.id, await processAsset({ type: 'raster', base64: icon.rawBase64, mime: icon.mimeType }, dimension, background, format));
+          } else {
+            throw new Error('Missing source image');
+          }
+        } catch (error) {
+          console.error('Recompute error:', error);
+          updates.set(icon.id, undefined);
+          failed = true;
+        }
+        if (cancelled) return;
+      }
+      if (cancelled) return;
+      setKeywordGroups(prev => prev.map(group => ({
+        ...group,
+        icons: group.icons.map(icon => updates.has(icon.id) ? { ...icon, processedUrl: updates.get(icon.id) } : icon),
+      })));
+      if (failed) setProcessingError('Some icons could not be updated for the selected export settings.');
+      setIsReprocessing(false);
+    };
+    void recompute();
+    return () => { cancelled = true; };
   }, [dimension, background, format]);
 
   const toggleIconSelection = (iconId: string) => {
@@ -423,7 +425,7 @@ export default function App() {
     link.href = icon.processedUrl;
     const cleanName = icon.iconName.toLowerCase().replace(/[^a-z0-9]/g, '_');
     const ext = format === 'svg' ? 'svg' : format;
-    link.download = `${cleanName}_${dimension}x${dimension}.${ext}`;
+    link.download = format === 'svg' ? `${cleanName}.svg` : `${cleanName}_${dimension}x${dimension}.${ext}`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -461,7 +463,7 @@ export default function App() {
     const url = URL.createObjectURL(content);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `selected_icons_export_${dimension}x${dimension}.${format}.zip`;
+    link.download = format === 'svg' ? 'selected_icons_export.svg.zip' : `selected_icons_export_${dimension}x${dimension}.${format}.zip`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -500,7 +502,7 @@ export default function App() {
     const url = URL.createObjectURL(content);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `all_icons_export_${dimension}x${dimension}.${format}.zip`;
+    link.download = format === 'svg' ? 'all_icons_export.svg.zip' : `all_icons_export_${dimension}x${dimension}.${format}.zip`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -514,6 +516,9 @@ export default function App() {
   const uniqueKeywordCount = Array.from(new Set(rawKeywordsList)).length;
 
   const totalSelectedCount = keywordGroups.reduce((acc, g) => acc + g.icons.filter(i => i.selected).length, 0);
+  const hasRasterResults = keywordGroups.some(g => g.icons.some(icon => Boolean(icon.rawBase64)));
+  const formatOptions = availableFormats(selectedStyle, hasRasterResults);
+  const backgroundOptions = availableBackgrounds(format);
 
   return (
     <div className="min-h-screen bg-white text-zinc-900 flex flex-col font-sans selection:bg-blue-900 selection:text-white box-border">
@@ -700,16 +705,22 @@ export default function App() {
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-700 mb-1">
+                    <label htmlFor="art-style" className="block text-[11px] font-bold uppercase tracking-wider text-zinc-700 mb-1">
                       Art Style
                     </label>
                     <select
+                      id="art-style"
                       value={selectedStyle}
-                      onChange={(e) => setSelectedStyle(e.target.value)}
+                      disabled={isGenerating}
+                      onChange={(e) => {
+                        const style = e.target.value;
+                        setSelectedStyle(style);
+                        setFormat(formatForStyle(style, format));
+                      }}
                       className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-2 text-xs text-zinc-900 focus:outline-none focus:border-blue-950 transition-all font-medium box-border"
                     >
                       {ART_STYLES.map(s => (
-                        <option key={s.id} value={s.id}>
+                        <option key={s.id} value={s.id} disabled={s.id === 'Animated' && hasRasterResults}>
                           {s.label}
                         </option>
                       ))}
@@ -717,15 +728,17 @@ export default function App() {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-700 mb-1">
+                    <label htmlFor="resolution" className="block text-[11px] font-bold uppercase tracking-wider text-zinc-700 mb-1">
                       Resolution
                     </label>
                     <select
-                      value={dimension}
+                      id="resolution"
+                      value={format === 'svg' ? 'original' : dimension}
+                      disabled={isGenerating || format === 'svg'}
                       onChange={(e) => setDimension(Number(e.target.value))}
                       className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-2 text-xs text-zinc-900 focus:outline-none focus:border-blue-950 transition-all font-medium box-border"
                     >
-                      {RESOLUTIONS.map(r => (
+                      {format === 'svg' ? <option value="original">Original SVG size</option> : RESOLUTIONS.map(r => (
                         <option key={r.value} value={r.value}>
                           {r.label}
                         </option>
@@ -734,15 +747,20 @@ export default function App() {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-700 mb-1">
+                    <label htmlFor="background" className="block text-[11px] font-bold uppercase tracking-wider text-zinc-700 mb-1">
                       Background
                     </label>
                     <select
-                      value={background}
-                      onChange={(e) => setBackground(e.target.value as any)}
+                      id="background"
+                      value={format === 'svg' ? 'original' : background}
+                      disabled={isGenerating || format === 'svg'}
+                      onChange={(e) => {
+                        const option = backgroundOptions.find(b => b.value === e.target.value);
+                        if (option) setBackground(option.value);
+                      }}
                       className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-2 text-xs text-zinc-900 focus:outline-none focus:border-blue-950 transition-all font-medium box-border"
                     >
-                      {BACKGROUNDS.map(b => (
+                      {format === 'svg' ? <option value="original">Original SVG background</option> : backgroundOptions.map(b => (
                         <option key={b.value} value={b.value}>
                           {b.label}
                         </option>
@@ -751,21 +769,41 @@ export default function App() {
                   </div>
 
                   <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-700 mb-1">
+                    <label htmlFor="format" className="block text-[11px] font-bold uppercase tracking-wider text-zinc-700 mb-1">
                       Format
                     </label>
                     <select
+                      id="format"
                       value={format}
-                      onChange={(e) => setFormat(e.target.value as any)}
+                      disabled={isGenerating}
+                      onChange={(e) => {
+                        const option = formatOptions.find(f => f.value === e.target.value);
+                        if (!option) return;
+                        setFormat(option.value);
+                        setBackground(backgroundForFormat(option.value, background));
+                      }}
                       className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-2 text-xs text-zinc-900 focus:outline-none focus:border-blue-950 transition-all font-medium uppercase box-border"
                     >
-                      {FORMATS.map(f => (
+                      {formatOptions.map(f => (
                         <option key={f.value} value={f.value}>
                           {f.label}
                         </option>
                       ))}
                     </select>
                   </div>
+                  <p className="text-[11px] text-zinc-600">
+                    {selectedStyle === 'Animated'
+                      ? 'Animated library results use SVGs containing animation.'
+                      : format === 'svg'
+                        ? 'SVG uses the source icon’s original size and background.'
+                        : 'Transparent output cannot remove a background already in the source icon.'}
+                  </p>
+                  {keywordGroups.some(group => group.style !== selectedStyle) && (
+                    <p className="text-[11px] text-zinc-600">Existing results retain their original style. Search again to apply the selected style.</p>
+                  )}
+                  {hasRasterResults && (
+                    <p className="text-[11px] text-zinc-600">Reset AI results to select SVG or Animated.</p>
+                  )}
                 </div>
               </div>
 
@@ -773,7 +811,7 @@ export default function App() {
                 {/* Normal Library Search Button */}
                 <button
                   onClick={handleGenerateLibraries}
-                  disabled={isGenerating || uniqueKeywordCount === 0 || uniqueKeywordCount > 25}
+                  disabled={isGenerating || isReprocessing || uniqueKeywordCount === 0 || uniqueKeywordCount > 25}
                   className="w-full py-3 px-4 rounded-xl bg-blue-950 hover:bg-blue-900 text-white font-semibold text-xs transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center box-border"
                 >
                   {isGenerating ? (
@@ -786,12 +824,18 @@ export default function App() {
                 {/* Explicit Google AI Generation Button */}
                 <button
                   onClick={handleGenerateAI}
-                  disabled={isGenerating || uniqueKeywordCount === 0 || uniqueKeywordCount > 25}
+                  disabled={isGenerating || isReprocessing || format === 'svg' || uniqueKeywordCount === 0 || uniqueKeywordCount > 25}
                   className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:opacity-95 text-white font-semibold text-xs transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 box-border"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>Generate Using AI</span>
                 </button>
+                {format === 'svg' && (
+                  <p className="text-[11px] text-zinc-600">AI generation requires a raster format.</p>
+                )}
+                {processingError && (
+                  <p role="alert" className="text-[11px] text-red-600">{processingError}</p>
+                )}
 
                 {isGenerating && progressText && (
                   <div className="mt-3 p-2.5 bg-blue-50 border border-blue-100 rounded-xl text-[11px] font-medium text-blue-900 text-center animate-pulse box-border">
@@ -832,20 +876,22 @@ export default function App() {
                       </button>
                       <button
                         onClick={handleDownloadSelectedZip}
-                        disabled={totalSelectedCount === 0}
+                        disabled={totalSelectedCount === 0 || isReprocessing || isGenerating}
                         className="px-3 py-1.5 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-[11px] font-semibold transition-all shadow-sm disabled:opacity-40"
                       >
                         Download Selected ZIP ({totalSelectedCount})
                       </button>
                       <button
                         onClick={handleDownloadAllZip}
-                        className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white text-[11px] font-semibold transition-all"
+                        disabled={isReprocessing || isGenerating}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white text-[11px] font-semibold transition-all disabled:opacity-40"
                       >
                         Download All
                       </button>
                       <button
                         onClick={() => setKeywordGroups([])}
-                        className="px-2.5 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-[11px] font-semibold transition-all"
+                        disabled={isReprocessing || isGenerating}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-[11px] font-semibold transition-all disabled:opacity-40"
                       >
                         Reset
                       </button>
@@ -880,6 +926,7 @@ export default function App() {
                             <span className="text-[10px] font-medium text-zinc-400">
                               ({group.icons.length})
                             </span>
+                            <span className="text-[10px] font-medium text-zinc-500">{group.style}</span>
                           </div>
 
                           <div className="flex items-center gap-2">
@@ -925,7 +972,7 @@ export default function App() {
                                     />
                                   </div>
 
-                                  <div className={`w-full aspect-square rounded flex items-center justify-center relative overflow-hidden my-0.5 border border-zinc-200/60 box-border ${background === 'transparent' ? 'bg-[linear-gradient(45deg,#e4e4e7_25%,transparent_25%),linear-gradient(-45deg,#e4e4e7_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#e4e4e7_75%),linear-gradient(-45deg,transparent_75%,#e4e4e7_75%)] bg-[size:8px_8px] bg-[position:0_0,0_4px,4px_-4px,-4px_0px] bg-white' : background === 'white' ? 'bg-white' : 'bg-black'}`}>
+                                  <div className={`w-full aspect-square rounded flex items-center justify-center relative overflow-hidden my-0.5 border border-zinc-200/60 box-border ${format === 'svg' || background === 'transparent' ? 'bg-[linear-gradient(45deg,#e4e4e7_25%,transparent_25%),linear-gradient(-45deg,#e4e4e7_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#e4e4e7_75%),linear-gradient(-45deg,transparent_75%,#e4e4e7_75%)] bg-[size:8px_8px] bg-[position:0_0,0_4px,4px_-4px,-4px_0px] bg-white' : background === 'white' ? 'bg-white' : 'bg-black'}`}>
                                     {icon.processedUrl ? (
                                       <img
                                         src={icon.processedUrl}
@@ -943,8 +990,9 @@ export default function App() {
                                     </span>
                                     <button
                                       onClick={() => handleDownloadSingle(icon)}
+                                      disabled={isReprocessing || isGenerating || !icon.processedUrl}
                                       title="Download icon"
-                                      className="p-1 rounded bg-blue-950 hover:bg-blue-900 text-white transition-all shadow-sm flex-shrink-0 ml-1"
+                                      className="p-1 rounded bg-blue-950 hover:bg-blue-900 text-white transition-all shadow-sm flex-shrink-0 ml-1 disabled:opacity-40"
                                     >
                                       <Download className="w-3 h-3" />
                                     </button>

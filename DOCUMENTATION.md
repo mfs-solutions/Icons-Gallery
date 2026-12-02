@@ -30,9 +30,10 @@
   - *3D Illustrations*
   - *Animated*
   - *Brand Logos*
-- **Resolutions**: 300 × 300 px, 512 × 512 px, 1000 × 1000 px.
-- **Backgrounds**: Transparent (with checkerboard preview), Solid White, Solid Black.
-- **Export Formats**: SVG, PNG, WEBP, JPEG.
+- **Raster resolutions**: 300 × 300 px, 512 × 512 px, 1000 × 1000 px.
+- **Raster backgrounds**: Transparent, Solid White, or Solid Black for PNG and WEBP; JPEG supports Solid White and Solid Black only.
+- **Export formats**: SVG, PNG, WEBP, JPEG. Animated library results are limited to SVG and must contain animation.
+- **SVG settings**: Library SVGs retain their original size and background; these controls are unavailable for SVG. AI images are raster and cannot be exported as SVG; reset AI results before selecting SVG or Animated.
 
 ---
 
@@ -40,9 +41,9 @@
 
 ### A. Library-Based Search ("Send & Generate")
 1. **Input Parsing**: Splits user keywords (comma or newline separated), trims whitespace, removes duplicates, and validates against the 25-keyword limit.
-2. **Multi-Library Fetching**: Queries both **Iconify** (using synonym expansion and multi-collection retrieval) and **Simple Icons** (for official brand logos) concurrently.
-3. **Round-Robin Interleaving**: Mixes results from multiple libraries in an alternating sequence (e.g., Library A Item 1, Library B Item 1, Library A Item 2...) to ensure a balanced, diverse result set.
-4. **Strict Isolation**: Guarantees **zero** Gemini AI calls during library searches.
+2. **Style-based fetching**: Searches curated Iconify collections matching the chosen style: Streamline Plump and Kameleon for product illustrations; MDI and Font Awesome Solid for filled icons; Flat Color Icons and Streamline Color for flat icons; with icons Soft 3D for 3D; Material Line for animated icons; and Simple Icons and SVG Logos for brands.
+3. **Matching and animation**: Searches the keyword and a small set of close aliases. Animated results are returned only when their SVG contains animation markup. Some keywords have no matching result; the application reports this rather than substituting another style.
+4. **Strict Isolation**: Library searches do not call Gemini AI. A transparent background cannot remove an existing background from an icon. Changing the style does not change existing results; search again to apply it.
 
 ### B. Explicit AI Generation ("Generate Using AI")
 1. **User Authorization**: Triggered **only** when the user explicitly clicks the distinct gradient **"Generate Using AI"** button.

@@ -3,6 +3,8 @@ import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
 import path from 'path';
+import { fileURLToPath } from 'url';
+import { isLibraryStyle, searchLibrary } from './librarySearch.ts';
 
 dotenv.config();
 
@@ -18,138 +20,24 @@ const ai = new GoogleGenAI({
   },
 });
 
-// Synonym expansion map for robust keyword search
-const SYNONYM_MAP: Record<string, string[]> = {
-  smartphone: ['smartphone', 'phone', 'cellphone', 'mobile-phone', 'device'],
-  smartphones: ['smartphone', 'phone', 'cellphone', 'mobile-phone', 'device'],
-  mobile: ['mobile', 'cellphone', 'smartphone', 'phone', 'cell'],
-  laptop: ['laptop', 'computer', 'notebook', 'pc', 'portable-computer'],
-  laptops: ['laptop', 'computer', 'notebook', 'pc', 'portable-computer'],
-  home: ['home', 'house', 'building', 'residential', 'homepage'],
-  setting: ['setting', 'settings', 'gear', 'cog', 'preferences', 'configure', 'tools'],
-  settings: ['setting', 'settings', 'gear', 'cog', 'preferences', 'configure', 'tools'],
-};
-
-// Robust Iconify search with synonym expansion
-async function searchIconifyRobust(query: string, limit = 30) {
-  try {
-    const cleanQ = query.toLowerCase().trim();
-    const searchTerms = SYNONYM_MAP[cleanQ] || [cleanQ];
-    
-    const allIdentifiers = new Set<string>();
-
-    for (const term of searchTerms) {
-      const searchUrl = `https://api.iconify.design/search?query=${encodeURIComponent(term)}&limit=${limit}`;
-      const response = await fetch(searchUrl);
-      if (response.ok) {
-        const data = await response.json();
-        const icons = data.icons || [];
-        icons.forEach((ic: string) => allIdentifiers.add(ic));
-      }
-    }
-
-    const identifiersArr = Array.from(allIdentifiers).slice(0, 35);
-    const results = [];
-
-    for (const fullIconName of identifiersArr) {
-      const [prefix, name] = fullIconName.includes(':') ? fullIconName.split(':') : ['mdi', fullIconName];
-      const svgUrl = `https://api.iconify.design/${prefix}/${name}.svg`;
-      try {
-        const svgRes = await fetch(svgUrl);
-        if (svgRes.ok) {
-          const svgText = await svgRes.text();
-          results.push({
-            id: `iconify-${fullIconName}-${Date.now()}`,
-            iconName: fullIconName,
-            provider: 'iconify',
-            svg: svgText,
-            style: 'vector'
-          });
-        }
-      } catch (e) {
-        // skip failed fetch
-      }
-    }
-
-    return results;
-  } catch (e) {
-    console.error('Iconify robust search error:', e);
-    return [];
-  }
-}
-
-// Simple Icons search for brand logos
-async function searchSimpleIcons(query: string) {
-  try {
-    const listRes = await fetch('https://raw.githubusercontent.com/simple-icons/simple-icons/develop/_data/simple-icons.json');
-    if (!listRes.ok) return [];
-    const data = await listRes.json();
-    const q = query.toLowerCase().trim();
-    const matches = (data.icons || []).filter((item: any) => 
-      item.title.toLowerCase().includes(q) || item.slug.toLowerCase().includes(q)
-    ).slice(0, 15);
-
-    const results = [];
-    for (const m of matches) {
-      const slug = m.slug;
-      const svgUrl = `https://cdn.jsdelivr.net/npm/simple-icons@v11/icons/${slug}.svg`;
-      try {
-        const svgRes = await fetch(svgUrl);
-        if (svgRes.ok) {
-          const svgText = await svgRes.text();
-          results.push({
-            id: `simple-icons-${slug}-${Date.now()}`,
-            iconName: m.title,
-            provider: 'simpleIcons',
-            svg: svgText,
-            style: 'brand'
-          });
-        }
-      } catch (e) {}
-    }
-    return results;
-  } catch (e) {
-    return [];
-  }
-}
-
-// Multi-Library Search Endpoint with Interleaved / Mixed Results
 app.post('/api/search-libraries', async (req, res) => {
   try {
     const { query, artStyle = 'Colourful Flat Product Illustrations' } = req.body;
-    if (!query) {
-      return res.status(400).json({ error: 'Query is required' });
+    if (typeof query !== 'string' || !query.trim() || query.length > 200) {
+      return res.status(400).json({ error: 'Query must be a non-empty string of at most 200 characters.' });
     }
-
-    const [iconifyResults, brandResults] = await Promise.all([
-      searchIconifyRobust(query, 30),
-      searchSimpleIcons(query)
-    ]);
-
-    // Interleave / mix results round-robin (e.g. Iconify, SimpleIcons, Iconify, SimpleIcons...)
-    const mixedResults: any[] = [];
-    const maxLength = Math.max(iconifyResults.length, brandResults.length);
-    for (let i = 0; i < maxLength; i++) {
-      if (i < iconifyResults.length) mixedResults.push(iconifyResults[i]);
-      if (i < brandResults.length) mixedResults.push(brandResults[i]);
+    if (!isLibraryStyle(artStyle)) {
+      return res.status(400).json({ error: 'Unsupported art style.' });
     }
-
-    // Deduplicate by iconName while preserving mixed order
-    const seen = new Set();
-    const uniqueMixedResults = mixedResults.filter(item => {
-      if (seen.has(item.iconName)) return false;
-      seen.add(item.iconName);
-      return true;
-    });
-
+    const results = await searchLibrary(query, artStyle);
     res.json({
       success: true,
-      found: uniqueMixedResults.length > 0,
-      results: uniqueMixedResults
+      found: results.length > 0,
+      results
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error('Library search error:', error);
-    res.status(500).json({ error: error.message || 'Internal server error during library search' });
+    res.status(502).json({ error: 'Icon library search failed. Please try again.' });
   }
 });
 
@@ -224,9 +112,10 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.resolve(__dirname, 'dist')));
+    const distDir = fileURLToPath(new URL('./dist', import.meta.url));
+    app.use(express.static(distDir));
     app.get('*', (req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+      res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
