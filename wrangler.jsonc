@@ -3,6 +3,9 @@
   "name": "icons-gallery",
   "main": "./worker.ts",
   "compatibility_date": "2026-12-02",
+  "d1_databases": [
+    { "binding": "DB", "database_name": "icons-gallery-options", "database_id": "98aeaac7-5751-4f9e-b678-1e45d6b42bf7" }
+  ],
   "r2_buckets": [
     { "binding": "ICONS", "bucket_name": "icons-gallery-library" }
   ],

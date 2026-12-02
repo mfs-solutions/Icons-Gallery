@@ -6,7 +6,7 @@
 import React, { useState } from 'react';
 import JSZip from 'jszip';
 import { Download, Sparkles } from 'lucide-react';
-import { availableBackgrounds, availableFormats, backgroundForFormat, formatForStyle, type ExportBackground, type ExportFormat } from './exportOptions';
+import { parseExportOptions, pickOption, type ExportBackground, type ExportFormat, type ExportOption } from './exportOptions';
 
 interface IconCandidate {
   id: string;
@@ -32,21 +32,6 @@ interface KeywordGroup {
   error?: string;
 }
 
-const ART_STYLES = [
-  { id: 'Colourful Flat Product Illustrations', label: 'Colourful Flat Product Illustrations' },
-  { id: 'Filled / Solid', label: 'Filled / Solid' },
-  { id: 'Colourful Flat', label: 'Colourful Flat' },
-  { id: '3D Illustrations', label: '3D Illustrations' },
-  { id: 'Animated', label: 'Animated' },
-  { id: 'Brand Logos', label: 'Brand Logos' },
-];
-
-const RESOLUTIONS = [
-  { value: 300, label: '300 × 300 px' },
-  { value: 512, label: '512 × 512 px' },
-  { value: 1000, label: '1000 × 1000 px' },
-];
-
 const SHOWCASE_ICONS = [
   { name: 'Analytics Core', style: 'Colourful Flat', bg: 'bg-zinc-50', symbol: '📊' },
   { name: 'Secure Vault', style: '3D Illustrations', bg: 'bg-zinc-50', symbol: '🛡️' },
@@ -69,6 +54,36 @@ export default function App() {
   const [progressText, setProgressText] = useState<string>('');
   const [isReprocessing, setIsReprocessing] = useState(false);
   const [processingError, setProcessingError] = useState('');
+  const [exportOptions, setExportOptions] = useState<ExportOption[]>([]);
+  const [optionsError, setOptionsError] = useState('');
+  const [optionsAttempt, setOptionsAttempt] = useState(0);
+
+  React.useEffect(() => {
+    const controller = new AbortController();
+    setOptionsError('');
+    fetch('/api/export-options', { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error('Unable to load export options.');
+        return parseExportOptions((await response.json()).options);
+      })
+      .then(options => {
+        const style = options.some(option => option.art_style === selectedStyle) ? selectedStyle : options[0].art_style;
+        const option = pickOption(options, style, format, dimension, background);
+        if (!option) throw new Error('No export options are configured for this style.');
+        setSelectedStyle(style);
+        setFormat(option.format);
+        if (option.resolution) setDimension(option.resolution);
+        if (option.background !== 'original') setBackground(option.background);
+        setExportOptions(options);
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) {
+          console.error('Failed to load export options:', error);
+          setOptionsError('Unable to load export options. Please retry.');
+        }
+      });
+    return () => controller.abort();
+  }, [optionsAttempt]);
 
   const processAsset = (
     source: { svg?: string; base64?: string; mime?: string; type: 'svg' | 'raster' },
@@ -524,8 +539,17 @@ export default function App() {
 
   const totalSelectedCount = keywordGroups.reduce((acc, g) => acc + g.icons.filter(i => i.selected).length, 0);
   const hasRasterResults = keywordGroups.some(g => g.icons.some(icon => Boolean(icon.rawBase64)));
-  const formatOptions = availableFormats(selectedStyle, hasRasterResults);
-  const backgroundOptions = availableBackgrounds(format);
+  const styles = [...new Set(exportOptions.map(option => option.art_style))];
+  const styleOptions = exportOptions.filter(option => option.art_style === selectedStyle);
+  const formats = [...new Set(styleOptions.map(option => option.format))].filter(value => !hasRasterResults || value !== 'svg');
+  const currentOptions = styleOptions.filter(option => option.format === format);
+  const resolutions = [...new Set(currentOptions.map(option => option.resolution))].sort((a, b) => a - b);
+  const backgrounds = [...new Set(currentOptions.filter(option => option.resolution === (format === 'svg' ? 0 : dimension)).map(option => option.background))];
+  const applyOption = (option: ExportOption) => {
+    setFormat(option.format);
+    if (option.resolution) setDimension(option.resolution);
+    if (option.background !== 'original') setBackground(option.background);
+  };
 
   return (
     <div className="min-h-screen bg-white text-zinc-900 flex flex-col font-sans selection:bg-blue-900 selection:text-white box-border">
@@ -718,18 +742,20 @@ export default function App() {
                     <select
                       id="art-style"
                       value={selectedStyle}
-                      disabled={isGenerating}
+                      disabled={isGenerating || !exportOptions.length}
                       onChange={(e) => {
                         const style = e.target.value;
                         setSelectedStyle(style);
                         setKeywordGroups([]);
-                        setFormat(formatForStyle(style, format));
+                        const option = pickOption(exportOptions, style, format, dimension, background);
+                        if (option) applyOption(option);
                       }}
                       className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-2 text-xs text-zinc-900 focus:outline-none focus:border-blue-950 transition-all font-medium box-border"
                     >
-                      {ART_STYLES.map(s => (
-                        <option key={s.id} value={s.id}>
-                          {s.label}
+                      {!styles.length && <option value={selectedStyle}>Loading styles...</option>}
+                      {styles.map(style => (
+                        <option key={style} value={style}>
+                          {style}
                         </option>
                       ))}
                     </select>
@@ -742,13 +768,18 @@ export default function App() {
                     <select
                       id="resolution"
                       value={format === 'svg' ? 'original' : dimension}
-                      disabled={isGenerating || format === 'svg'}
-                      onChange={(e) => setDimension(Number(e.target.value))}
+                      disabled={isGenerating || !exportOptions.length || format === 'svg'}
+                      onChange={(e) => {
+                        const dimension = Number(e.target.value);
+                        const option = currentOptions.find(o => o.resolution === dimension && o.background === background)
+                          ?? currentOptions.find(o => o.resolution === dimension);
+                        if (option) applyOption(option);
+                      }}
                       className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-2 text-xs text-zinc-900 focus:outline-none focus:border-blue-950 transition-all font-medium box-border"
                     >
-                      {format === 'svg' ? <option value="original">Original SVG size</option> : RESOLUTIONS.map(r => (
-                        <option key={r.value} value={r.value}>
-                          {r.label}
+                      {format === 'svg' ? <option value="original">Original SVG size</option> : resolutions.map(value => (
+                        <option key={value} value={value}>
+                          {value} × {value} px
                         </option>
                       ))}
                     </select>
@@ -761,16 +792,16 @@ export default function App() {
                     <select
                       id="background"
                       value={format === 'svg' ? 'original' : background}
-                      disabled={isGenerating || format === 'svg'}
+                      disabled={isGenerating || !exportOptions.length || format === 'svg'}
                       onChange={(e) => {
-                        const option = backgroundOptions.find(b => b.value === e.target.value);
-                        if (option) setBackground(option.value);
+                        const option = currentOptions.find(o => o.resolution === dimension && o.background === e.target.value);
+                        if (option) applyOption(option);
                       }}
                       className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-2 text-xs text-zinc-900 focus:outline-none focus:border-blue-950 transition-all font-medium box-border"
                     >
-                      {format === 'svg' ? <option value="original">Original SVG background</option> : backgroundOptions.map(b => (
-                        <option key={b.value} value={b.value}>
-                          {b.label}
+                      {format === 'svg' ? <option value="original">Original SVG background</option> : backgrounds.map(value => (
+                        <option key={value} value={value}>
+                          {value === 'transparent' ? 'Transparent' : value === 'white' ? 'Solid White' : 'Solid Black'}
                         </option>
                       ))}
                     </select>
@@ -783,18 +814,18 @@ export default function App() {
                     <select
                       id="format"
                       value={format}
-                      disabled={isGenerating}
+                      disabled={isGenerating || !exportOptions.length}
                       onChange={(e) => {
-                        const option = formatOptions.find(f => f.value === e.target.value);
-                        if (!option) return;
-                        setFormat(option.value);
-                        setBackground(backgroundForFormat(option.value, background));
+                        const nextFormat = formats.find(value => value === e.target.value);
+                        if (!nextFormat) return;
+                        const option = pickOption(exportOptions, selectedStyle, nextFormat, dimension, background);
+                        if (option) applyOption(option);
                       }}
                       className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-2 text-xs text-zinc-900 focus:outline-none focus:border-blue-950 transition-all font-medium uppercase box-border"
                     >
-                      {formatOptions.map(f => (
-                        <option key={f.value} value={f.value}>
-                          {f.label}
+                      {formats.map(value => (
+                        <option key={value} value={value}>
+                          {value.toUpperCase()}
                         </option>
                       ))}
                     </select>
@@ -810,6 +841,7 @@ export default function App() {
                   {hasRasterResults && (
                     <p className="text-[11px] text-zinc-600">Reset AI results to select SVG.</p>
                   )}
+                  {optionsError && <p role="alert" className="text-[11px] text-red-600">{optionsError} <button type="button" className="underline" onClick={() => setOptionsAttempt(value => value + 1)}>Retry</button></p>}
                 </div>
               </div>
 
@@ -817,7 +849,7 @@ export default function App() {
                 {/* Normal Library Search Button */}
                 <button
                   onClick={handleGenerateLibraries}
-                  disabled={isGenerating || isReprocessing || uniqueKeywordCount === 0 || uniqueKeywordCount > 25}
+                  disabled={!exportOptions.length || isGenerating || isReprocessing || uniqueKeywordCount === 0 || uniqueKeywordCount > 25}
                   className="w-full py-3 px-4 rounded-xl bg-blue-950 hover:bg-blue-900 text-white font-semibold text-xs transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center box-border"
                 >
                   {isGenerating ? (
@@ -830,7 +862,7 @@ export default function App() {
                 {/* Explicit Google AI Generation Button */}
                 <button
                   onClick={handleGenerateAI}
-                  disabled={isGenerating || isReprocessing || format === 'svg' || uniqueKeywordCount === 0 || uniqueKeywordCount > 25}
+                  disabled={!exportOptions.length || isGenerating || isReprocessing || format === 'svg' || uniqueKeywordCount === 0 || uniqueKeywordCount > 25}
                   className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:opacity-95 text-white font-semibold text-xs transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 box-border"
                 >
                   <Sparkles className="w-3.5 h-3.5" />

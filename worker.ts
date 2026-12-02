@@ -6,6 +6,7 @@ import { saveLibraryIcons, type IconBucket } from './iconStorage.ts';
 interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
   ICONS: IconBucket;
+  DB: { prepare(query: string): { all<T>(): Promise<{ results: T[] }> } };
   GEMINI_API_KEY?: string;
   GEMINI_IMAGE_MODEL?: string;
 }
@@ -14,6 +15,17 @@ export default {
   async fetch(request: Request, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> {
     const pathname = new URL(request.url).pathname;
     if (!pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    if (pathname === '/api/export-options') {
+      if (request.method !== 'GET') return Response.json({ error: 'Method not allowed.' }, { status: 405, headers: { Allow: 'GET' } });
+      try {
+        const { results } = await env.DB.prepare('SELECT art_style, resolution, background, format FROM export_options ORDER BY rowid').all();
+        if (!results.length) throw new Error('No export options configured');
+        return Response.json({ options: results });
+      } catch (error) {
+        console.error('Export options error:', error);
+        return Response.json({ error: 'Unable to load export options.' }, { status: 503 });
+      }
+    }
     if (pathname !== '/api/search-libraries' && pathname !== '/api/generate-ai-icon') {
       return Response.json({ error: 'API endpoint not found.' }, { status: 404 });
     }

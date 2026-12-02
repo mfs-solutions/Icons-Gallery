@@ -34,6 +34,7 @@
 - **Raster backgrounds**: Transparent, Solid White, or Solid Black for PNG and WEBP; JPEG supports Solid White and Solid Black only.
 - **Export formats**: SVG, PNG, WEBP, JPEG. Animated library results are limited to SVG and must contain animation.
 - **SVG settings**: Library SVGs retain their original size and background; these controls are unavailable for SVG. AI images are raster and cannot be exported as SVG; reset AI results before selecting SVG.
+- **Database configuration**: The Worker reads valid style, resolution, background, and format combinations from the `export_options` D1 table. The dropdowns only show combinations present in that table. Update the table with a migration when changing supported combinations; unsupported browser export formats and SVG/JPEG combinations must not be added.
 
 ---
 
@@ -65,7 +66,11 @@ The Worker serves the built frontend and the `/api/` endpoints together. Library
 4. Optionally add `GEMINI_API_KEY` as a **Worker runtime secret** under Settings > Variables and Secrets. It must not be a `VITE_` variable or a build variable. Without it, library search remains available and AI generation returns a configuration error. Set `GEMINI_IMAGE_MODEL` as an optional runtime variable to override the default image model.
 5. Before enabling AI, protect `/api/generate-ai-icon` with appropriate Cloudflare access controls and rate limits: the endpoint otherwise allows visitors to consume the configured Gemini quota. Gemini may incur charges independently of Cloudflare's free plan.
 
-For local Worker preview, run `npm run preview:cloudflare` after installing dependencies. For local AI testing, put `GEMINI_API_KEY` in an untracked `.dev.vars` file. Do not commit credentials. Cloudflare's free plan has request and resource limits; deployment and provider availability are not guaranteed by the local build.
+The D1 database `icons-gallery-options` must exist and migrations must be applied before deploying: `npx wrangler d1 migrations apply icons-gallery-options --remote`. To initialize local Worker data, use the same command with `--local`. The Express development server uses an in-memory database seeded from the migration, independently of remote D1.
+
+The official `@iconify/json` catalog is stored as one JSON object per collection under `catalog/<version>/<prefix>.json` in R2; `icon_collections` in D1 indexes the collection names, source version, license and object key. Import an extracted official package with `node scripts/import-iconify.mjs <package-directory>` after authenticating Wrangler. The script skips unchanged indexed collections and can be rerun after an interrupted import. Iconify's collection data includes aliases and metadata. This archive is separate from the individually saved SVGs, and search continues to use the Iconify API; importing it does not automatically add styles or make all collections searchable in the app. Imported files may duplicate artwork also stored as individual SVGs. Check each collection's license and attribution requirements before redistribution.
+
+For local Worker preview, run `npm run preview:cloudflare` after installing dependencies and applying the local migration. For local AI testing, put `GEMINI_API_KEY` in an untracked `.dev.vars` file. Do not commit credentials. Cloudflare's free plan has request and resource limits; deployment and provider availability are not guaranteed by the local build.
 
 ---
 

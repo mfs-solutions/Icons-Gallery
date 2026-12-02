@@ -7,7 +7,8 @@ const assets = {
 };
 const icons = { async put() { return null; } };
 const context = { waitUntil(promise: Promise<unknown>) { void promise; } };
-const env = { ASSETS: assets, ICONS: icons };
+const db = { prepare() { return { async all<T>() { return { results: [{ art_style: 'Animated', resolution: 0, background: 'original', format: 'svg' }] as T[] }; } }; } };
+const env = { ASSETS: assets, ICONS: icons, DB: db };
 
 function request(path: string, body?: unknown) {
   return new Request(`https://example.test${path}`, body === undefined ? undefined : {
@@ -57,6 +58,7 @@ test('AI requires a server-side secret and returns image data from Gemini', asyn
     const response = await worker.fetch(request('/api/generate-ai-icon', { prompt: 'home', style: 'Filled / Solid' }), {
       ASSETS: assets,
       ICONS: icons,
+      DB: db,
       GEMINI_API_KEY: 'test-key',
     }, context);
     assert.equal(response.status, 200);
@@ -82,6 +84,7 @@ test('search returns without waiting for storage and schedules every result', as
   try {
     const response = await worker.fetch(request('/api/search-libraries', { query: 'github', artStyle: 'Brand Logos' }), {
       ASSETS: assets,
+      DB: db,
       ICONS: { async put(key) { keys.push(key); await gate; return null; } },
     }, { waitUntil(promise) { pending.push(promise); } });
     assert.equal(response.status, 200);
@@ -94,4 +97,13 @@ test('search returns without waiting for storage and schedules every result', as
     release?.();
     globalThis.fetch = originalFetch;
   }
+});
+
+test('options endpoint reads the database and reports failures', async () => {
+  const response = await worker.fetch(request('/api/export-options'), env, context);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).options, [{ art_style: 'Animated', resolution: 0, background: 'original', format: 'svg' }]);
+  const failedDb = { prepare() { return { async all<T>(): Promise<{ results: T[] }> { throw new Error('D1 unavailable'); } }; } };
+  const failed = await worker.fetch(request('/api/export-options'), { ...env, DB: failedDb }, context);
+  assert.equal(failed.status, 503);
 });

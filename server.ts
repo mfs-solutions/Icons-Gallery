@@ -6,11 +6,24 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { isLibraryStyle, searchLibrary } from './librarySearch.ts';
 import { aiPrompt } from './aiPrompt.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
 
 dotenv.config();
 
 const app = express();
 app.use(express.json({ limit: '50mb' }));
+
+const optionsDb = new DatabaseSync(':memory:');
+optionsDb.exec(readFileSync(new URL('./migrations/0001_options.sql', import.meta.url), 'utf8'));
+app.get('/api/export-options', (_req, res) => {
+  try {
+    res.json({ options: optionsDb.prepare('SELECT art_style, resolution, background, format FROM export_options ORDER BY rowid').all() });
+  } catch (error) {
+    console.error('Export options error:', error);
+    res.status(503).json({ error: 'Unable to load export options.' });
+  }
+});
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
