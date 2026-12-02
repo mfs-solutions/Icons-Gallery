@@ -17,7 +17,7 @@ interface SearchResponse {
   icons: string[];
 }
 
-interface LibraryResult {
+export interface LibraryResult {
   id: string;
   iconName: string;
   provider: 'iconify';

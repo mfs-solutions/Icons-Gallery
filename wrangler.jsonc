@@ -3,6 +3,9 @@
   "name": "icons-gallery",
   "main": "./worker.ts",
   "compatibility_date": "2026-12-02",
+  "r2_buckets": [
+    { "binding": "ICONS", "bucket_name": "icons-gallery-library" }
+  ],
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",

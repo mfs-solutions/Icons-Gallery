@@ -5,6 +5,9 @@ import worker from './worker.ts';
 const assets = {
   async fetch() { return new Response('asset'); },
 };
+const icons = { async put() { return null; } };
+const context = { waitUntil(promise: Promise<unknown>) { void promise; } };
+const env = { ASSETS: assets, ICONS: icons };
 
 function request(path: string, body?: unknown) {
   return new Request(`https://example.test${path}`, body === undefined ? undefined : {
@@ -15,13 +18,13 @@ function request(path: string, body?: unknown) {
 }
 
 test('serves assets and rejects unknown or invalid API requests', async () => {
-  assert.equal(await (await worker.fetch(request('/'), { ASSETS: assets })).text(), 'asset');
-  assert.equal((await worker.fetch(request('/api/missing'), { ASSETS: assets })).status, 404);
-  assert.equal((await worker.fetch(request('/api/search-libraries'), { ASSETS: assets })).status, 405);
-  assert.equal((await worker.fetch(request('/api/search-libraries', { query: 'home', artStyle: 'invalid' }), { ASSETS: assets })).status, 400);
-  assert.equal((await worker.fetch(request('/api/search-libraries', {}), { ASSETS: assets })).status, 400);
+  assert.equal(await (await worker.fetch(request('/'), env, context)).text(), 'asset');
+  assert.equal((await worker.fetch(request('/api/missing'), env, context)).status, 404);
+  assert.equal((await worker.fetch(request('/api/search-libraries'), env, context)).status, 405);
+  assert.equal((await worker.fetch(request('/api/search-libraries', { query: 'home', artStyle: 'invalid' }), env, context)).status, 400);
+  assert.equal((await worker.fetch(request('/api/search-libraries', {}), env, context)).status, 400);
   const invalid = new Request('https://example.test/api/search-libraries', { method: 'POST', body: '{' });
-  assert.equal((await worker.fetch(invalid, { ASSETS: assets })).status, 400);
+  assert.equal((await worker.fetch(invalid, env, context)).status, 400);
 });
 
 test('search returns exact matches from the selected collection', async () => {
@@ -34,7 +37,7 @@ test('search returns exact matches from the selected collection', async () => {
     return new Response('<svg><path/></svg>');
   };
   try {
-    const response = await worker.fetch(request('/api/search-libraries', { query: 'home', artStyle: '3D Illustrations' }), { ASSETS: assets });
+    const response = await worker.fetch(request('/api/search-libraries', { query: 'home', artStyle: '3D Illustrations' }), env, context);
     const result = await response.json();
     assert.equal(response.status, 200);
     assert.deepEqual(result.results.map((icon: { iconName: string }) => icon.iconName), ['withicons-soft3d:home']);
@@ -44,7 +47,7 @@ test('search returns exact matches from the selected collection', async () => {
 });
 
 test('AI requires a server-side secret and returns image data from Gemini', async () => {
-  const missing = await worker.fetch(request('/api/generate-ai-icon', { prompt: 'home' }), { ASSETS: assets });
+  const missing = await worker.fetch(request('/api/generate-ai-icon', { prompt: 'home' }), env, context);
   assert.equal(missing.status, 503);
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json({
@@ -53,11 +56,42 @@ test('AI requires a server-side secret and returns image data from Gemini', asyn
   try {
     const response = await worker.fetch(request('/api/generate-ai-icon', { prompt: 'home', style: 'Filled / Solid' }), {
       ASSETS: assets,
+      ICONS: icons,
       GEMINI_API_KEY: 'test-key',
-    });
+    }, context);
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { success: true, provider: 'gemini', base64: 'aW1hZ2U=', mimeType: 'image/png' });
   } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('search returns without waiting for storage and schedules every result', async () => {
+  const originalFetch = globalThis.fetch;
+  const pending: Promise<unknown>[] = [];
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const keys: string[] = [];
+  globalThis.fetch = async input => {
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    if (url.pathname === '/search') {
+      return Response.json({ icons: ['simple-icons:github', 'logos:github'] });
+    }
+    return new Response('<svg><path/></svg>');
+  };
+  try {
+    const response = await worker.fetch(request('/api/search-libraries', { query: 'github', artStyle: 'Brand Logos' }), {
+      ASSETS: assets,
+      ICONS: { async put(key) { keys.push(key); await gate; return null; } },
+    }, { waitUntil(promise) { pending.push(promise); } });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).results.length, 2);
+    assert.deepEqual(keys.sort(), ['icons/logos:github.svg', 'icons/simple-icons:github.svg']);
+    assert.equal(pending.length, 1);
+    release?.();
+    await Promise.all(pending);
+  } finally {
+    release?.();
     globalThis.fetch = originalFetch;
   }
 });

@@ -1,15 +1,17 @@
 import { GoogleGenAI } from '@google/genai/web';
 import { aiPrompt } from './aiPrompt.ts';
 import { isLibraryStyle, searchLibrary } from './librarySearch.ts';
+import { saveLibraryIcons, type IconBucket } from './iconStorage.ts';
 
 interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
+  ICONS: IconBucket;
   GEMINI_API_KEY?: string;
   GEMINI_IMAGE_MODEL?: string;
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> {
     const pathname = new URL(request.url).pathname;
     if (!pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
     if (pathname !== '/api/search-libraries' && pathname !== '/api/generate-ai-icon') {
@@ -40,6 +42,7 @@ export default {
       }
       try {
         const results = await searchLibrary(query, artStyle);
+        if (results.length) ctx.waitUntil(saveLibraryIcons(env.ICONS, results));
         return Response.json({ success: true, found: results.length > 0, results });
       } catch (error) {
         console.error('Library search error:', error);

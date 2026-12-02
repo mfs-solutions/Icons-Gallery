@@ -44,6 +44,9 @@
 2. **Style-based fetching**: Searches curated Iconify collections matching the chosen style: Streamline Plump and Kameleon for product illustrations; MDI and Font Awesome Solid for filled icons; Flat Color Icons and Streamline Color for flat icons; with icons Soft 3D for 3D; Material Line for animated icons; and Simple Icons and SVG Logos for brands.
 3. **Matching and animation**: Only exact icon names are returned (case-insensitive, treating spaces, underscores, and hyphens as equivalent). No synonyms, prefixes, suffixes, or approximate matches are substituted. Animated results must also contain animation markup. Each keyword is processed independently and reports when there is no exact match.
 4. **Strict Isolation**: Library searches do not call Gemini AI. A transparent background cannot remove an existing background from an icon. Changing the style clears existing results.
+5. **Background storage**: The Cloudflare Worker saves each fetched original SVG in R2 at `icons/<library-id>.svg` after returning search results. A conditional create prevents overwrites and duplicate objects for the same library ID, including concurrent searches. The object records the library ID and style as metadata. Different library IDs are separate icons even if their artwork looks identical; exported sizes, formats, and backgrounds are generated in the browser and are not stored.
+
+Storage is best-effort: failures are logged and retried up to three times, and a later search can retry a failed save. Cloudflare may cancel background work after its execution limit, so this is not a guaranteed archive. Local Express development does not store library icons.
 
 ### B. Explicit AI Generation ("Generate Using AI")
 1. **User Authorization**: Triggered **only** when the user explicitly clicks the distinct gradient **"Generate Using AI"** button.
@@ -56,10 +59,11 @@
 
 The Worker serves the built frontend and the `/api/` endpoints together. Library search uses Iconify and does not require a Gemini key.
 
-1. In Cloudflare, create a **Worker** connected to this repository and select the desired production branch.
-2. Use the repository root, `npm run build` as the build command, and `npx wrangler deploy` as the deploy command. Workers Builds installs dependencies from `bun.lock`. The Node and Bun versions are pinned by `.node-version` and `package.json`.
-3. Optionally add `GEMINI_API_KEY` as a **Worker runtime secret** under Settings > Variables and Secrets. It must not be a `VITE_` variable or a build variable. Without it, library search remains available and AI generation returns a configuration error. Set `GEMINI_IMAGE_MODEL` as an optional runtime variable to override the default image model.
-4. Before enabling AI, protect `/api/generate-ai-icon` with appropriate Cloudflare access controls and rate limits: the endpoint otherwise allows visitors to consume the configured Gemini quota. Gemini may incur charges independently of Cloudflare's free plan.
+1. In Cloudflare, activate R2 and create a private bucket named `icons-gallery-library` before deploying. R2 activation may require a billing setup; free usage is limited and usage above the free allowance can incur charges. The bucket name must match `wrangler.jsonc`.
+2. In Cloudflare, create a **Worker** connected to this repository and select the desired production branch.
+3. Use the repository root, `npm run build` as the build command, and `npx wrangler deploy` as the deploy command. Workers Builds installs dependencies from `bun.lock`. The Node and Bun versions are pinned by `.node-version` and `package.json`.
+4. Optionally add `GEMINI_API_KEY` as a **Worker runtime secret** under Settings > Variables and Secrets. It must not be a `VITE_` variable or a build variable. Without it, library search remains available and AI generation returns a configuration error. Set `GEMINI_IMAGE_MODEL` as an optional runtime variable to override the default image model.
+5. Before enabling AI, protect `/api/generate-ai-icon` with appropriate Cloudflare access controls and rate limits: the endpoint otherwise allows visitors to consume the configured Gemini quota. Gemini may incur charges independently of Cloudflare's free plan.
 
 For local Worker preview, run `npm run preview:cloudflare` after installing dependencies. For local AI testing, put `GEMINI_API_KEY` in an untracked `.dev.vars` file. Do not commit credentials. Cloudflare's free plan has request and resource limits; deployment and provider availability are not guaranteed by the local build.
 
