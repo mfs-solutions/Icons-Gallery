@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Eye, EyeOff, LoaderCircle, MailCheck } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, LoaderCircle } from 'lucide-react';
 
 type AuthView = 'login' | 'signup' | 'forgot-password' | 'verify-email' | 'new-password';
 type Flow = 'signup' | 'reset' | null;
@@ -7,19 +7,13 @@ type Flow = 'signup' | 'reset' | null;
 interface AuthFlowProps {
   view: AuthView;
   navigate: (view: AuthView | 'generator') => void;
-  onPreviewAccount: (accountId: string) => void;
+  onAuthenticated: (accountId: string) => void;
 }
 
 const fieldClass = 'w-full h-11 px-3 rounded-md border border-zinc-300 text-sm text-zinc-900 placeholder-zinc-400 focus:outline-none focus:ring-2 focus:ring-blue-700';
 const labelClass = 'block text-sm font-semibold text-zinc-800 mb-2';
 
-function previewAccountId(): string {
-  const bytes = crypto.getRandomValues(new Uint32Array(2));
-  const value = (BigInt(bytes[0]) << 32n) | BigInt(bytes[1]);
-  return String(100000000000n + value % 900000000000n);
-}
-
-export default function AuthFlow({ view, navigate, onPreviewAccount }: AuthFlowProps) {
+export default function AuthFlow({ view, navigate, onAuthenticated }: AuthFlowProps) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -33,14 +27,6 @@ export default function AuthFlow({ view, navigate, onPreviewAccount }: AuthFlowP
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const inputs = useRef<Array<HTMLInputElement | null>>([]);
-  const pendingAction = useRef<number | null>(null);
-
-  useEffect(() => {
-    setBusy(false);
-    return () => {
-      if (pendingAction.current !== null) window.clearTimeout(pendingAction.current);
-    };
-  }, [view]);
 
   useEffect(() => {
     if (view !== 'verify-email' || !deadline) return;
@@ -51,8 +37,7 @@ export default function AuthFlow({ view, navigate, onPreviewAccount }: AuthFlowP
   }, [view, deadline]);
 
   const go = (next: AuthView | 'generator') => {
-    if (pendingAction.current !== null) window.clearTimeout(pendingAction.current);
-    setBusy(false);
+    if (busy) return;
     setError('');
     setMessage('');
     setShowPassword(false);
@@ -60,59 +45,75 @@ export default function AuthFlow({ view, navigate, onPreviewAccount }: AuthFlowP
     navigate(next);
   };
 
-  const simulate = (action: () => void) => {
+  const callAuth = async (action: string, payload: object): Promise<{ accountId?: string; message?: string }> => {
+    const response = await fetch(`/api/auth/${action}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify(payload),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Unable to continue. Please try again.');
+    return result;
+  };
+
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busy) return;
     setError('');
     setMessage('');
     setBusy(true);
-    pendingAction.current = window.setTimeout(() => {
-      pendingAction.current = null;
-      setBusy(false);
-      action();
-    }, 500);
-  };
-
-  const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
-  const submit = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (busy) return;
-    if (view === 'verify-email') {
-      if (!flow || !email) { setError('Start again to request a code.'); return; }
-      if (!/^\d{6}$/.test(code.join(''))) { setError('Enter all 6 digits.'); return; }
-      simulate(() => {
+    try {
+      if (view === 'verify-email') {
+        if (!flow) throw new Error('Start again to request a code.');
+        const result = await callAuth('verify', { email, flow, code: code.join('') });
         setCode(['', '', '', '', '', '']);
-        if (flow === 'signup') onPreviewAccount(previewAccountId());
-        else { setResetVerified(true); navigate('new-password'); }
-      });
-      return;
-    }
-    if (view === 'new-password') {
-      if (flow !== 'reset' || !resetVerified) { setError('Start again to reset your password.'); return; }
-      if (password.length < 8) { setError('Password must be at least 8 characters.'); return; }
-      simulate(() => {
+        if (flow === 'signup') {
+          if (!result.accountId) throw new Error('Unable to sign in. Please try again.');
+          onAuthenticated(result.accountId);
+        } else { setResetVerified(true); navigate('new-password'); }
+      } else if (view === 'new-password') {
+        if (flow !== 'reset' || !resetVerified) throw new Error('Start again to reset your password.');
+        const result = await callAuth('new-password', { password });
         setPassword('');
         setFlow(null);
         setResetVerified(false);
         navigate('login');
-        setMessage('Preview complete. Your password has not been changed.');
-      });
-      return;
+        setMessage(result.message || 'Password updated. Please sign in.');
+      } else if (view === 'login') {
+        const result = await callAuth('login', { email, password });
+        if (!result.accountId) throw new Error('Unable to sign in. Please try again.');
+        setPassword('');
+        onAuthenticated(result.accountId);
+      } else {
+        const nextFlow = view === 'signup' ? 'signup' : 'reset';
+        await callAuth(nextFlow === 'signup' ? 'signup' : 'recover', nextFlow === 'signup' ? { name, email, password } : { email });
+        setFlow(nextFlow);
+        setResetVerified(false);
+        setPassword('');
+        setCode(['', '', '', '', '', '']);
+        setDeadline(Date.now() + 60000);
+        setRemaining(60);
+        navigate('verify-email');
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to continue. Please try again.');
+    } finally {
+      setBusy(false);
     }
-    if (view === 'signup' && name.trim().length < 2) { setError('Enter your name.'); return; }
-    if (!validEmail) { setError('Enter a valid email address.'); return; }
-    if ((view === 'signup' || view === 'login') && password.length < 8) { setError('Password must be at least 8 characters.'); return; }
-    if (view === 'login') {
-      setError('Sign-in is not available yet.');
-      return;
-    }
-    simulate(() => {
-      setFlow(view === 'signup' ? 'signup' : 'reset');
-      setResetVerified(false);
-      setPassword('');
-      setCode(['', '', '', '', '', '']);
+  };
+
+  const resend = async () => {
+    if (!flow || busy || remaining > 0) return;
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const result = await callAuth('resend', { email, flow });
       setDeadline(Date.now() + 60000);
       setRemaining(60);
-      navigate('verify-email');
-    });
+      setCode(['', '', '', '', '', '']);
+      setMessage(result.message || 'A new code has been requested.');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to send a code. Please try again.');
+    } finally { setBusy(false); }
   };
 
   const updateCode = (index: number, input: string) => {
@@ -141,9 +142,6 @@ export default function AuthFlow({ view, navigate, onPreviewAccount }: AuthFlowP
           <p className="mt-2 text-sm text-zinc-600">
             {view === 'verify-email' ? (email ? <>Enter the 6-digit code for <strong className="break-all">{email}</strong>.</> : 'Start again to request a code.') : view === 'new-password' ? 'Choose a new password.' : view === 'forgot-password' ? 'Enter your email address to continue.' : view === 'signup' ? 'Join Icons Gallery.' : 'Welcome back to Icons Gallery.'}
           </p>
-          <div className="mt-5 rounded-md bg-amber-50 border border-amber-200 px-3 py-2 text-xs leading-relaxed text-amber-900">
-            Preview only. No emails are sent and account changes are not saved.
-          </div>
           <form className="mt-6 space-y-5" noValidate onSubmit={submit}>
             {view === 'signup' && <div><label htmlFor="account-name" className={labelClass}>Name</label><input id="account-name" name="name" autoComplete="name" maxLength={100} value={name} onChange={event => setName(event.target.value)} className={fieldClass} /></div>}
             {(view === 'login' || view === 'signup' || view === 'forgot-password') && <div><label htmlFor="account-email" className={labelClass}>Email</label><input id="account-email" name="email" type="email" autoComplete="email" maxLength={254} placeholder="you@example.com" value={email} onChange={event => setEmail(event.target.value)} className={fieldClass} /></div>}
@@ -166,14 +164,13 @@ export default function AuthFlow({ view, navigate, onPreviewAccount }: AuthFlowP
                 <div className="grid grid-cols-6 gap-2" onPaste={event => { event.preventDefault(); updateCode(0, event.clipboardData.getData('text')); }}>
                   {code.map((digit, index) => <input key={index} id={`otp-digit-${index}`} ref={element => { inputs.current[index] = element; }} aria-label={`Digit ${index + 1} of 6`} inputMode="numeric" autoComplete={index === 0 ? 'one-time-code' : 'off'} value={digit} onChange={event => updateCode(index, event.target.value)} onKeyDown={event => { if (event.key === 'Backspace' && !code[index] && index > 0) inputs.current[index - 1]?.focus(); if (event.key === 'ArrowLeft' && index > 0) inputs.current[index - 1]?.focus(); if (event.key === 'ArrowRight' && index < 5) inputs.current[index + 1]?.focus(); }} className="w-full min-w-0 h-12 border border-zinc-300 rounded-md text-center text-lg font-semibold focus:outline-none focus:ring-2 focus:ring-blue-700" />)}
                 </div>
-                <div className="mt-4 text-sm text-zinc-600">{remaining > 0 ? `Resend code in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}` : <button type="button" disabled={busy || !flow} onClick={() => simulate(() => { setDeadline(Date.now() + 60000); setRemaining(60); setCode(['', '', '', '', '', '']); setMessage('A new preview code is ready.'); })} className="font-semibold text-blue-800 hover:underline disabled:opacity-50">Resend code</button>}</div>
+                <div className="mt-4 text-sm text-zinc-600">{remaining > 0 ? `Resend code in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}` : <button type="button" disabled={busy || !flow} onClick={resend} className="font-semibold text-blue-800 hover:underline disabled:opacity-50">Resend code</button>}</div>
               </div>
             )}
             {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
             {message && <p role="status" className="text-sm text-emerald-700">{message}</p>}
             <button type="submit" disabled={busy} className="w-full h-11 rounded-md bg-blue-950 hover:bg-blue-900 text-white text-sm font-semibold transition-colors disabled:opacity-60 flex items-center justify-center gap-2">{busy && <LoaderCircle className="w-4 h-4 animate-spin" aria-hidden="true" />}{busy ? loading : button}</button>
           </form>
-          {view === 'verify-email' && <p className="mt-4 flex items-start gap-2 text-xs text-zinc-500"><MailCheck className="w-4 h-4 shrink-0" aria-hidden="true" /> In preview, any 6 digits continue to the next screen.</p>}
           <div className="mt-6 pt-5 border-t border-zinc-100 text-sm text-zinc-600">
             {view === 'login' ? <>New to Icons Gallery? <button type="button" onClick={() => go('signup')} className="font-semibold text-blue-800 hover:underline">Create account</button></> : <>Already have an account? <button type="button" onClick={() => go('login')} className="font-semibold text-blue-800 hover:underline">Sign in</button></>}
           </div>

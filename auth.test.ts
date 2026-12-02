@@ -1,0 +1,105 @@
+import { strict as assert } from 'node:assert';
+import { test } from 'node:test';
+import { handleAuth } from './auth.ts';
+import { sessionCookie } from './authSession.ts';
+
+const secret = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
+const env = {
+  SUPABASE_URL: 'https://example.supabase.co',
+  SUPABASE_PUBLISHABLE_KEY: 'test-key',
+  AUTH_SESSION_KEY: secret,
+  AUTH_RATE_GATE: { idFromName() { return 'global'; }, get() { return { async fetch() { return new Response(null, { status: 204 }); } }; } },
+  DB: { prepare() { throw new Error('Unexpected database access'); } },
+};
+
+function request(action: string, body: object, origin = 'https://example.test') {
+  return new Request(`https://example.test/api/auth/${action}`, {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' }, body: JSON.stringify(body),
+  });
+}
+
+test('auth rejects invalid input and cross-origin requests before provider access', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('Unexpected provider request'); };
+  try {
+    assert.equal((await handleAuth(request('signup', { name: '', email: 'invalid', password: 'short' }), env)).status, 400);
+    assert.equal((await handleAuth(request('verify', { email: 'person@example.com', flow: 'reset', code: 'not-code' }), env)).status, 400);
+    assert.equal((await handleAuth(request('recover', { email: 'person@example.com' }, 'https://attacker.test'), env)).status, 403);
+    assert.equal((await handleAuth(request('signup', { name: 'Person', email: 'person@example.com', password: 'password123', role: 'admin' }), env)).status, 400);
+  } finally { globalThis.fetch = original; }
+});
+
+test('auth signup uses Supabase without returning provider data', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    assert.equal(String(url), 'https://example.supabase.co/auth/v1/signup');
+    assert.equal(new Headers(init?.headers).get('apikey'), 'test-key');
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.email, 'person@example.com');
+    assert.equal(body.data.name, 'Person');
+    return Response.json({ id: 'private-id', email: 'person@example.com' });
+  };
+  try {
+    const response = await handleAuth(request('signup', { name: ' Person ', email: ' person@example.com ', password: 'password123' }), env);
+    assert.equal(response.status, 200);
+    assert.equal(JSON.stringify(await response.json()).includes('private-id'), false);
+  } finally { globalThis.fetch = original; }
+});
+
+test('password reset requires a recovery cookie, not an account cookie', async () => {
+  const cookie = await sessionCookie({ access_token: 'access', refresh_token: 'refresh' }, 'account', secret);
+  const response = await handleAuth(new Request('https://example.test/api/auth/new-password', {
+    method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1', Cookie: cookie.split(';')[0] }, body: JSON.stringify({ password: 'password123' }),
+  }), env);
+  assert.equal(response.status, 401);
+});
+
+test('auth fails closed without a rate limiter or client address', async () => {
+  assert.equal((await handleAuth(request('recover', { email: 'person@example.com' }), { ...env, AUTH_RATE_GATE: undefined })).status, 503);
+  const noAddress = new Request('https://example.test/api/auth/recover', { method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'person@example.com' }) });
+  assert.equal((await handleAuth(noAddress, env)).status, 503);
+});
+
+test('verified signup creates a persistent account and recovery authorization is single-use', async () => {
+  const original = globalThis.fetch;
+  const token = `${btoa('{}').replace(/=+$/, '')}.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).replace(/=+$/, '')}.c2ln`;
+  const user = { id: 'user-id', email: 'person@example.com', app_metadata: {}, user_metadata: {}, aud: 'authenticated', created_at: '2025-01-01T00:00:00Z' };
+  let account = '';
+  const nonces = new Set<string>();
+  const testEnv = { ...env, DB: { prepare(query: string) {
+    let values: (string | number)[] = [];
+    return {
+      bind(...args: (string | number)[]) { values = args; return this; },
+      async run() {
+        if (query.startsWith('INSERT OR IGNORE INTO auth_accounts')) account ||= String(values[1]);
+        if (query.startsWith('INSERT INTO auth_recovery_tokens')) nonces.add(String(values[0]));
+      },
+      async first<T>() {
+        if (query.startsWith('SELECT account_id')) return (account ? { account_id: account } : null) as T | null;
+        if (query.startsWith('DELETE FROM auth_recovery_tokens')) return (nonces.delete(String(values[0])) ? { nonce: values[0] } : null) as T | null;
+        return null;
+      },
+    };
+  } } };
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/verify')) return Response.json({ access_token: token, refresh_token: 'refresh', expires_in: 3600, token_type: 'bearer', user });
+    if (url.endsWith('/user')) return Response.json(user);
+    if (url.includes('/logout')) return new Response(null, { status: 204 });
+    throw new Error(`Unexpected provider request: ${url} ${init?.method}`);
+  };
+  try {
+    const signup = await handleAuth(request('verify', { email: user.email, flow: 'signup', code: '123456' }), testEnv);
+    assert.equal(signup.status, 200);
+    assert.match((await signup.json()).accountId, /^\d{12}$/);
+    assert.match(signup.headers.get('set-cookie') || '', /__Host-ig-account=/);
+    const recovery = await handleAuth(request('verify', { email: user.email, flow: 'reset', code: '123456' }), testEnv);
+    assert.equal(recovery.status, 200);
+    const cookie = (recovery.headers.get('set-cookie') || '').split(';')[0];
+    const changePassword = () => new Request('https://example.test/api/auth/new-password', {
+      method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1', Cookie: cookie }, body: JSON.stringify({ password: 'new-password-123' }),
+    });
+    assert.equal((await handleAuth(changePassword(), testEnv)).status, 200);
+    assert.equal((await handleAuth(changePassword(), testEnv)).status, 401);
+  } finally { globalThis.fetch = original; }
+});

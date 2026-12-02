@@ -38,7 +38,7 @@ const env = { ASSETS: assets, ICONS: icons, DB: db, AI_GENERATION_GATE: makeGate
 function request(path: string, body?: unknown) {
   return new Request(`https://example.test${path}`, body === undefined ? undefined : {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' },
+    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1', Origin: 'https://example.test' },
     body: JSON.stringify(body),
   });
 }
@@ -51,6 +51,56 @@ test('serves assets and rejects unknown or invalid API requests', async () => {
   assert.equal((await worker.fetch(request('/api/search-libraries', {}), env)).status, 400);
   const invalid = new Request('https://example.test/api/search-libraries', { method: 'POST', body: '{' });
   assert.equal((await worker.fetch(invalid, env)).status, 400);
+});
+
+test('account pages require a verified session', async () => {
+  const response = await worker.fetch(new Request('https://example.test/GENERATEICON/123456789012'), env);
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), 'https://example.test/login');
+});
+
+test('signup rejects invalid input before contacting Supabase', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('Unexpected Supabase request'); };
+  try {
+    const response = await worker.fetch(request('/api/auth/signup', { name: '', email: 'not-an-email', password: 'short' }), {
+      ...env, SUPABASE_URL: 'https://example.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'test-key',
+    });
+    assert.equal(response.status, 400);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('signup forwards valid input to Supabase without exposing provider details', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async (input, init) => {
+    calls++;
+    assert.equal(String(input), 'https://example.supabase.co/auth/v1/signup');
+    assert.equal(new Headers(init?.headers).get('apikey'), 'test-key');
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.email, 'person@example.com');
+    assert.equal(body.password, 'password123');
+    assert.deepEqual(body.data, { name: 'Person' });
+    return Response.json({ id: 'private-provider-data' });
+  };
+  try {
+    const response = await worker.fetch(request('/api/auth/signup', { name: ' Person ', email: ' person@example.com ', password: 'password123' }), {
+      ...env, SUPABASE_URL: 'https://example.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'test-key', AUTH_SESSION_KEY: 'test-key',
+      AUTH_RATE_GATE: { idFromName() { return 'global'; }, get() { return { async fetch() { return new Response(null, { status: 204 }); } }; } },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(calls, 1);
+    assert.equal(JSON.stringify(await response.json()).includes('private-provider-data'), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('signup rejects oversized requests and unknown fields', async () => {
+  assert.equal((await worker.fetch(request('/api/auth/signup', { name: 'x'.repeat(5000) }), env)).status, 413);
+  assert.equal((await worker.fetch(request('/api/auth/signup', { name: 'Person', email: 'person@example.com', password: 'password123', role: 'admin' }), env)).status, 400);
 });
 
 test('search reads the D1 index and R2 collection without external requests', async () => {

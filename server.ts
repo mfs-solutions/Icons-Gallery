@@ -13,6 +13,12 @@ dotenv.config();
 
 const app = express();
 app.use(express.json({ limit: '50mb' }));
+app.use('/api/auth', (_req, res) => {
+  res.status(503).json({ error: 'Account service is available through the Cloudflare Worker only.' });
+});
+app.get(/^\/GENERATEICON\/\d{12}\/?$/, (_req, res) => {
+  res.redirect(302, '/login');
+});
 
 const optionsDb = new DatabaseSync(':memory:');
 optionsDb.exec(readFileSync(new URL('./migrations/0001_options.sql', import.meta.url), 'utf8'));

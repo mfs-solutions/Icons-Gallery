@@ -4,9 +4,15 @@
   "main": "./worker.ts",
   "compatibility_date": "2026-12-02",
   "durable_objects": {
-    "bindings": [{ "name": "AI_GENERATION_GATE", "class_name": "AiGenerationGate" }]
+    "bindings": [
+      { "name": "AI_GENERATION_GATE", "class_name": "AiGenerationGate" },
+      { "name": "AUTH_RATE_GATE", "class_name": "AuthRateGate" }
+    ]
   },
-  "migrations": [{ "tag": "v1-ai-generation-gate", "new_sqlite_classes": ["AiGenerationGate"] }],
+  "migrations": [
+    { "tag": "v1-ai-generation-gate", "new_sqlite_classes": ["AiGenerationGate"] },
+    { "tag": "v2-auth-rate-gate", "new_sqlite_classes": ["AuthRateGate"] }
+  ],
   "d1_databases": [
     { "binding": "DB", "database_name": "icons-gallery-options", "database_id": "98aeaac7-5751-4f9e-b678-1e45d6b42bf7" }
   ],
@@ -17,6 +23,6 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/GENERATEICON/*"]
   }
 }

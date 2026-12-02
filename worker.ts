@@ -1,8 +1,10 @@
 import { GoogleGenAI } from '@google/genai/web';
 import { aiPrompt } from './aiPrompt.ts';
+import { handleAuth } from './auth.ts';
 import { isLibraryStyle, searchLibrary } from './librarySearch.ts';
 import type { IconifyJSON } from '@iconify/types';
 export { AiGenerationGate } from './aiGenerationGate.ts';
+export { AuthRateGate } from './authRateGate.ts';
 
 interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
@@ -14,6 +16,10 @@ interface Env {
   GEMINI_API_KEY?: string;
   GEMINI_IMAGE_MODEL?: string;
   LEONARDO_API_KEY?: string;
+  SUPABASE_URL?: string;
+  SUPABASE_PUBLISHABLE_KEY?: string;
+  AUTH_SESSION_KEY?: string;
+  AUTH_RATE_GATE?: { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } };
   AI_GENERATION_GATE?: { idFromName(name: string): unknown; get(id: unknown): { fetch(request: Request): Promise<Response> } };
 }
 
@@ -56,7 +62,22 @@ async function generateWithLeonardo(prompt: string, apiKey: string) {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const pathname = new URL(request.url).pathname;
+    const accountPath = /^\/GENERATEICON\/(\d{12})\/?$/.exec(pathname);
+    if (accountPath) {
+      const sessionUrl = new URL('/api/auth/session', request.url);
+      const session = await handleAuth(new Request(sessionUrl, { headers: request.headers }), env);
+      if (!session.ok) return Response.redirect(new URL('/login', request.url), 302);
+      const { accountId } = await session.json() as { accountId: string };
+      if (accountId !== accountPath[1]) return Response.redirect(new URL('/generateicons', request.url), 302);
+      const asset = await env.ASSETS.fetch(request);
+      const response = new Response(asset.body, asset);
+      response.headers.set('Cache-Control', 'no-store');
+      const cookie = session.headers.get('Set-Cookie');
+      if (cookie) response.headers.append('Set-Cookie', cookie);
+      return response;
+    }
     if (!pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+    if (pathname.startsWith('/api/auth/')) return handleAuth(request, env);
     if (pathname === '/api/export-options') {
       if (request.method !== 'GET') return Response.json({ error: 'Method not allowed.' }, { status: 405, headers: { Allow: 'GET' } });
       try {

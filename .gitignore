@@ -4,6 +4,7 @@ dist/
 coverage/
 __pycache__/
 .wrangler/
+supabase/.temp/
 .dev.vars*
 .DS_Store
 *.log

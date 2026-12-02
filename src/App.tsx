@@ -62,13 +62,35 @@ function viewFromPath(pathname: string): View {
 
 export default function App() {
   const [currentView, setView] = useState<View>(() => viewFromPath(window.location.pathname));
-  const [previewAccountId, setPreviewAccountId] = useState<string | null>(() => sessionStorage.getItem('icons-gallery-preview-account'));
-  const setCurrentView = (view: View, accountId?: string) => {
-    const generatorAccountId = accountId ?? previewAccountId;
+  const [accountId, setAccountId] = useState<string | null>(null);
+  const sessionVersion = React.useRef(0);
+  const setCurrentView = (view: View, verifiedAccountId?: string) => {
+    const generatorAccountId = verifiedAccountId ?? accountId;
     const path = view === 'generator' && generatorAccountId ? `/GENERATEICON/${generatorAccountId}` : VIEW_PATHS[view];
     if (window.location.pathname !== path) window.history.pushState(null, '', path);
     setView(view);
     window.scrollTo(0, 0);
+  };
+  React.useEffect(() => {
+    const controller = new AbortController();
+    const version = sessionVersion.current;
+    fetch('/api/auth/session', { credentials: 'same-origin', signal: controller.signal })
+      .then(async response => response.ok ? response.json() : null)
+      .then(result => { if (version === sessionVersion.current && /^\d{12}$/.test(result?.accountId)) setAccountId(result.accountId); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+  const signOut = async () => {
+    try {
+      const response = await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+      if (!response.ok) throw new Error('Unable to sign out. Please try again.');
+      sessionVersion.current++;
+      setAccountId(null);
+      window.history.pushState(null, '', '/generateicons');
+      setView('generator');
+    } catch {
+      alert('Unable to sign out. Please try again.');
+    }
   };
   const [inputNames, setInputNames] = useState<string>('Home');
   const [selectedStyle, setSelectedStyle] = useState<string>('Colourful Flat Product Illustrations');
@@ -588,9 +610,9 @@ export default function App() {
           >
             Generate Icons
           </button>
-          {currentView === 'generator' && previewAccountId && window.location.pathname === `/GENERATEICON/${previewAccountId}` ? (
-            <button type="button" onClick={() => { sessionStorage.removeItem('icons-gallery-preview-account'); setPreviewAccountId(null); window.history.pushState(null, '', '/generateicons'); setView('generator'); }} className="px-3 py-2 rounded-md border border-blue-400 text-white hover:bg-blue-900 font-semibold text-xs transition-colors" title="Exit account preview">
-              Preview account · Sign out
+          {currentView === 'generator' && accountId ? (
+            <button type="button" onClick={signOut} className="px-3 py-2 rounded-md border border-blue-400 text-white hover:bg-blue-900 font-semibold text-xs transition-colors">
+              Sign out
             </button>
           ) : currentView === 'generator' && (
             <a href="/login" onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) { event.preventDefault(); setCurrentView('login'); } }} className="px-4 py-2 rounded-md border border-blue-400 text-white hover:bg-blue-900 font-semibold text-xs transition-colors">
@@ -1084,10 +1106,10 @@ export default function App() {
 
         </main>
       ) : (
-        <AuthFlow view={currentView} navigate={setCurrentView} onPreviewAccount={accountId => {
-          sessionStorage.setItem('icons-gallery-preview-account', accountId);
-          setPreviewAccountId(accountId);
-          setCurrentView('generator', accountId);
+        <AuthFlow view={currentView} navigate={setCurrentView} onAuthenticated={verifiedAccountId => {
+          sessionVersion.current++;
+          setAccountId(verifiedAccountId);
+          setCurrentView('generator', verifiedAccountId);
         }} />
       )}
     </div>
