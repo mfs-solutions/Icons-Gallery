@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { isLibraryStyle, searchLibrary } from './librarySearch.ts';
+import { aiPrompt } from './aiPrompt.ts';
 
 dotenv.config();
 
@@ -49,17 +50,7 @@ app.post('/api/generate-ai-icon', async (req, res) => {
       return res.status(400).json({ error: 'Prompt is required' });
     }
 
-    const stylePromptMap: Record<string, string> = {
-      'Colourful Flat Product Illustrations': 'A vibrant colourful flat product illustration representing "%s", clean shapes, modern illustration style, professional product icon, centered on white background',
-      'Filled / Solid': 'A solid glyph filled icon representing "%s", solid black vector glyph, minimalist design, centered',
-      'Colourful Flat': 'A colourful flat vector icon representing "%s", bold colour palette, clean geometry, centered',
-      '3D Illustrations': 'A high-end 3D rendered illustration of "%s", glossy material, studio lighting, smooth clay style, centered',
-      'Animated': 'A dynamic vector icon illustration representing "%s", kinetic feel, clean modern styling, centered',
-      'Brand Logos': 'An official brand logo vector representation of "%s", minimalist, clean proportions, centered',
-    };
-
-    const template = stylePromptMap[style] || stylePromptMap['Colourful Flat Product Illustrations'];
-    const finalPrompt = template.replace('%s', prompt);
+    const finalPrompt = aiPrompt(prompt, style);
 
     const response = await ai.models.generateContent({
       model: process.env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-lite-image',

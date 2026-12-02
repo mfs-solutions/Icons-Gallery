@@ -232,7 +232,7 @@ export default function App() {
               ...g,
               icons: iconCandidates,
               status: iconCandidates.length > 0 ? 'success' : 'error',
-              error: iconCandidates.length === 0 ? `No ${selectedStyle} library icons found for this keyword.` : undefined
+              error: iconCandidates.length === 0 ? `No exact ${selectedStyle} library icon found for this keyword.` : undefined
             };
           }
           return g;
@@ -301,10 +301,13 @@ export default function App() {
           body: JSON.stringify({ prompt: kw, style: selectedStyle })
         });
         const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || 'AI generation failed.');
+        }
 
         let iconCandidates: IconCandidate[] = [];
 
-        if (res.ok && data.success) {
+        if (data.success) {
           const processedUrl = await processAsset(
             { type: 'raster', base64: data.base64, mime: data.mimeType },
             dimension,
@@ -357,7 +360,11 @@ export default function App() {
 
   React.useEffect(() => {
     const icons = keywordGroups.flatMap(group => group.icons).filter(icon => icon.status === 'success');
-    if (icons.length === 0) return;
+    if (icons.length === 0) {
+      setIsReprocessing(false);
+      setProcessingError('');
+      return;
+    }
 
     let cancelled = false;
     setIsReprocessing(true);
@@ -715,12 +722,13 @@ export default function App() {
                       onChange={(e) => {
                         const style = e.target.value;
                         setSelectedStyle(style);
+                        setKeywordGroups([]);
                         setFormat(formatForStyle(style, format));
                       }}
                       className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-2 text-xs text-zinc-900 focus:outline-none focus:border-blue-950 transition-all font-medium box-border"
                     >
                       {ART_STYLES.map(s => (
-                        <option key={s.id} value={s.id} disabled={s.id === 'Animated' && hasRasterResults}>
+                        <option key={s.id} value={s.id}>
                           {s.label}
                         </option>
                       ))}
@@ -798,11 +806,9 @@ export default function App() {
                         ? 'SVG uses the source icon’s original size and background.'
                         : 'Transparent output cannot remove a background already in the source icon.'}
                   </p>
-                  {keywordGroups.some(group => group.style !== selectedStyle) && (
-                    <p className="text-[11px] text-zinc-600">Existing results retain their original style. Search again to apply the selected style.</p>
-                  )}
+                  <p className="text-[11px] text-zinc-600">Changing style clears existing results. Library search requires an exact icon name.</p>
                   {hasRasterResults && (
-                    <p className="text-[11px] text-zinc-600">Reset AI results to select SVG or Animated.</p>
+                    <p className="text-[11px] text-zinc-600">Reset AI results to select SVG.</p>
                   )}
                 </div>
               </div>

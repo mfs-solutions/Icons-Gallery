@@ -33,7 +33,7 @@
 - **Raster resolutions**: 300 × 300 px, 512 × 512 px, 1000 × 1000 px.
 - **Raster backgrounds**: Transparent, Solid White, or Solid Black for PNG and WEBP; JPEG supports Solid White and Solid Black only.
 - **Export formats**: SVG, PNG, WEBP, JPEG. Animated library results are limited to SVG and must contain animation.
-- **SVG settings**: Library SVGs retain their original size and background; these controls are unavailable for SVG. AI images are raster and cannot be exported as SVG; reset AI results before selecting SVG or Animated.
+- **SVG settings**: Library SVGs retain their original size and background; these controls are unavailable for SVG. AI images are raster and cannot be exported as SVG; reset AI results before selecting SVG.
 
 ---
 
@@ -42,8 +42,8 @@
 ### A. Library-Based Search ("Send & Generate")
 1. **Input Parsing**: Splits user keywords (comma or newline separated), trims whitespace, removes duplicates, and validates against the 25-keyword limit.
 2. **Style-based fetching**: Searches curated Iconify collections matching the chosen style: Streamline Plump and Kameleon for product illustrations; MDI and Font Awesome Solid for filled icons; Flat Color Icons and Streamline Color for flat icons; with icons Soft 3D for 3D; Material Line for animated icons; and Simple Icons and SVG Logos for brands.
-3. **Matching and animation**: Searches the keyword and a small set of close aliases. Animated results are returned only when their SVG contains animation markup. Some keywords have no matching result; the application reports this rather than substituting another style.
-4. **Strict Isolation**: Library searches do not call Gemini AI. A transparent background cannot remove an existing background from an icon. Changing the style does not change existing results; search again to apply it.
+3. **Matching and animation**: Only exact icon names are returned (case-insensitive, treating spaces, underscores, and hyphens as equivalent). No synonyms, prefixes, suffixes, or approximate matches are substituted. Animated results must also contain animation markup. Each keyword is processed independently and reports when there is no exact match.
+4. **Strict Isolation**: Library searches do not call Gemini AI. A transparent background cannot remove an existing background from an icon. Changing the style clears existing results.
 
 ### B. Explicit AI Generation ("Generate Using AI")
 1. **User Authorization**: Triggered **only** when the user explicitly clicks the distinct gradient **"Generate Using AI"** button.
@@ -52,7 +52,20 @@
 
 ---
 
-## 4. Grouped Sections, Pagination & ZIP Export
+## 4. Cloudflare Workers Deployment
+
+The Worker serves the built frontend and the `/api/` endpoints together. Library search uses Iconify and does not require a Gemini key.
+
+1. In Cloudflare, create a **Worker** connected to this repository and select the desired production branch.
+2. Use the repository root, `npm run build` as the build command, and `npx wrangler deploy` as the deploy command. Workers Builds installs dependencies from `bun.lock`. The Node and Bun versions are pinned by `.node-version` and `package.json`.
+3. Optionally add `GEMINI_API_KEY` as a **Worker runtime secret** under Settings > Variables and Secrets. It must not be a `VITE_` variable or a build variable. Without it, library search remains available and AI generation returns a configuration error. Set `GEMINI_IMAGE_MODEL` as an optional runtime variable to override the default image model.
+4. Before enabling AI, protect `/api/generate-ai-icon` with appropriate Cloudflare access controls and rate limits: the endpoint otherwise allows visitors to consume the configured Gemini quota. Gemini may incur charges independently of Cloudflare's free plan.
+
+For local Worker preview, run `npm run preview:cloudflare` after installing dependencies. For local AI testing, put `GEMINI_API_KEY` in an untracked `.dev.vars` file. Do not commit credentials. Cloudflare's free plan has request and resource limits; deployment and provider availability are not guaranteed by the local build.
+
+---
+
+## 5. Grouped Sections, Pagination & ZIP Export
 
 - **Keyword Grouping**: Every submitted keyword has its own independent output section heading with total result counts.
 - **Progressive "See More"**: Initial display shows 10 icons per section. Clicking "See More" reveals the next batch of 10 icons in new rows without affecting other keyword sections.

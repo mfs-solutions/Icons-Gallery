@@ -13,16 +13,6 @@ export function isLibraryStyle(value: unknown): value is LibraryStyle {
   return typeof value === 'string' && Object.hasOwn(STYLE_COLLECTIONS, value);
 }
 
-const SEARCH_ALIASES: Record<string, string[]> = {
-  smartphones: ['smartphone', 'phone'],
-  smartphone: ['phone'],
-  mobile: ['mobile-phone', 'smartphone'],
-  laptops: ['laptop', 'notebook'],
-  laptop: ['notebook'],
-  settings: ['setting'],
-  setting: ['settings'],
-};
-
 interface SearchResponse {
   icons: string[];
 }
@@ -37,26 +27,25 @@ interface LibraryResult {
 
 export async function searchLibrary(query: string, style: LibraryStyle, fetcher: typeof fetch = fetch): Promise<LibraryResult[]> {
   const term = query.trim().toLowerCase();
+  const normalizedTerm = term.replace(/[\s_-]+/g, '-');
   const allowedPrefixes: readonly string[] = STYLE_COLLECTIONS[style];
   const identifiers = new Set<string>();
 
-  for (const searchTerm of [term, ...(SEARCH_ALIASES[term] ?? [])]) {
-    const url = new URL('https://api.iconify.design/search');
-    url.searchParams.set('query', searchTerm);
-    url.searchParams.set('prefixes', allowedPrefixes.join(','));
-    url.searchParams.set('limit', '64');
-    const response = await fetcher(url, { signal: AbortSignal.timeout(15000) });
-    if (!response.ok) throw new Error(`Iconify search failed (${response.status}).`);
-    const data: SearchResponse = await response.json();
-    if (!Array.isArray(data.icons)) throw new Error('Iconify returned an invalid search response.');
-    for (const identifier of data.icons) {
-      if (typeof identifier !== 'string') continue;
-      const match = /^([a-z0-9-]+):([a-z0-9-]+)$/.exec(identifier);
-      if (!match || !allowedPrefixes.includes(match[1])) continue;
-      if (style === 'Filled / Solid' && /(?:^|-)outline(?:-|$)/.test(match[2])) continue;
-      identifiers.add(identifier);
-    }
-    if (identifiers.size >= 35) break;
+  const url = new URL('https://api.iconify.design/search');
+  url.searchParams.set('query', term);
+  url.searchParams.set('prefixes', allowedPrefixes.join(','));
+  url.searchParams.set('limit', '999');
+  const response = await fetcher(url, { signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error(`Iconify search failed (${response.status}).`);
+  const data: SearchResponse = await response.json();
+  if (!Array.isArray(data.icons)) throw new Error('Iconify returned an invalid search response.');
+  for (const identifier of data.icons) {
+    if (typeof identifier !== 'string') continue;
+    const match = /^([a-z0-9-]+):([a-z0-9-]+)$/.exec(identifier);
+    if (!match || !allowedPrefixes.includes(match[1])) continue;
+    if (match[2] !== normalizedTerm) continue;
+    if (style === 'Filled / Solid' && /(?:^|-)outline(?:-|$)/.test(match[2])) continue;
+    identifiers.add(identifier);
   }
 
   const icons = Array.from(identifiers).slice(0, 35);

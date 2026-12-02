@@ -48,6 +48,35 @@ test('animated results exclude static SVGs and filled results exclude outlines',
   assert.deepEqual((await searchLibrary('home', 'Filled / Solid', filledFetch)).map(result => result.iconName), ['mdi:home']);
 });
 
+test('only exact keyword names are returned, never related or partial names', async () => {
+  const requested: string[] = [];
+  const fetcher: typeof fetch = async input => {
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    requested.push(url.pathname);
+    if (url.pathname === '/search') {
+      return Response.json({ icons: ['mdi:home', 'mdi:home-off', 'mdi:home-city', 'mdi:homework', 'mdi:car-home', 'mdi:house'] });
+    }
+    return new Response('<svg><path/></svg>');
+  };
+  assert.deepEqual((await searchLibrary(' Home ', 'Filled / Solid', fetcher)).map(result => result.iconName), ['mdi:home']);
+  assert.deepEqual(requested, ['/search', '/mdi/home.svg']);
+});
+
+test('exact multiword names accept case and separator differences without substituting synonyms', async () => {
+  const searches: string[] = [];
+  const fetcher: typeof fetch = async input => {
+    const url = new URL(input instanceof Request ? input.url : input.toString());
+    if (url.pathname === '/search') {
+      searches.push(url.searchParams.get('query') ?? '');
+      return Response.json({ icons: ['mdi:mobile-phone', 'mdi:mobile-phone-off', 'mdi:phone'] });
+    }
+    return new Response('<svg><path/></svg>');
+  };
+  assert.deepEqual((await searchLibrary('Mobile Phone', 'Filled / Solid', fetcher)).map(result => result.iconName), ['mdi:mobile-phone']);
+  assert.deepEqual((await searchLibrary('smartphone', 'Filled / Solid', fetcher)), []);
+  assert.deepEqual(searches, ['mobile phone', 'smartphone']);
+});
+
 test('unavailable results and upstream errors remain distinct', async () => {
   const empty: typeof fetch = async () => Response.json({ icons: [] });
   assert.deepEqual(await searchLibrary('home', 'Brand Logos', empty), []);
