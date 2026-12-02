@@ -18,16 +18,40 @@ const ai = new GoogleGenAI({
   },
 });
 
-// Helper for Iconify search
-async function searchIconify(query: string, limit = 25) {
+// Synonym expansion map for robust keyword search
+const SYNONYM_MAP: Record<string, string[]> = {
+  smartphone: ['smartphone', 'phone', 'cellphone', 'mobile-phone', 'device'],
+  smartphones: ['smartphone', 'phone', 'cellphone', 'mobile-phone', 'device'],
+  mobile: ['mobile', 'cellphone', 'smartphone', 'phone', 'cell'],
+  laptop: ['laptop', 'computer', 'notebook', 'pc', 'portable-computer'],
+  laptops: ['laptop', 'computer', 'notebook', 'pc', 'portable-computer'],
+  home: ['home', 'house', 'building', 'residential', 'homepage'],
+  setting: ['setting', 'settings', 'gear', 'cog', 'preferences', 'configure', 'tools'],
+  settings: ['setting', 'settings', 'gear', 'cog', 'preferences', 'configure', 'tools'],
+};
+
+// Robust Iconify search with synonym expansion
+async function searchIconifyRobust(query: string, limit = 30) {
   try {
-    const searchUrl = `https://api.iconify.design/search?query=${encodeURIComponent(query)}&limit=${limit}`;
-    const response = await fetch(searchUrl);
-    if (!response.ok) return [];
-    const data = await response.json();
-    const iconIdentifiers = data.icons || [];
+    const cleanQ = query.toLowerCase().trim();
+    const searchTerms = SYNONYM_MAP[cleanQ] || [cleanQ];
+    
+    const allIdentifiers = new Set<string>();
+
+    for (const term of searchTerms) {
+      const searchUrl = `https://api.iconify.design/search?query=${encodeURIComponent(term)}&limit=${limit}`;
+      const response = await fetch(searchUrl);
+      if (response.ok) {
+        const data = await response.json();
+        const icons = data.icons || [];
+        icons.forEach((ic: string) => allIdentifiers.add(ic));
+      }
+    }
+
+    const identifiersArr = Array.from(allIdentifiers).slice(0, 35);
     const results = [];
-    for (const fullIconName of iconIdentifiers.slice(0, 15)) {
+
+    for (const fullIconName of identifiersArr) {
       const [prefix, name] = fullIconName.includes(':') ? fullIconName.split(':') : ['mdi', fullIconName];
       const svgUrl = `https://api.iconify.design/${prefix}/${name}.svg`;
       try {
@@ -43,28 +67,27 @@ async function searchIconify(query: string, limit = 25) {
           });
         }
       } catch (e) {
-        // skip
+        // skip failed fetch
       }
     }
+
     return results;
   } catch (e) {
+    console.error('Iconify robust search error:', e);
     return [];
   }
 }
 
-// Helper for Simple Icons search (Brand Logos)
+// Simple Icons search for brand logos
 async function searchSimpleIcons(query: string) {
   try {
-    // Simple Icons CDN / API search or list
-    const res = await fetch('https://api.jsdelivr.com/v1/packages/npm/simple-icons/stats');
-    // Alternatively, use simpleicons json endpoint
     const listRes = await fetch('https://raw.githubusercontent.com/simple-icons/simple-icons/develop/_data/simple-icons.json');
     if (!listRes.ok) return [];
     const data = await listRes.json();
     const q = query.toLowerCase().trim();
     const matches = (data.icons || []).filter((item: any) => 
       item.title.toLowerCase().includes(q) || item.slug.toLowerCase().includes(q)
-    ).slice(0, 10);
+    ).slice(0, 15);
 
     const results = [];
     for (const m of matches) {
@@ -90,45 +113,30 @@ async function searchSimpleIcons(query: string) {
   }
 }
 
-// Multi-Library Art Style Router Endpoint
+// Multi-Library Search Endpoint with Interleaved / Mixed Results
 app.post('/api/search-libraries', async (req, res) => {
   try {
-    const { query, artStyle = 'Modern Minimalist' } = req.body;
+    const { query, artStyle = 'Colourful Flat Product Illustrations' } = req.body;
     if (!query) {
       return res.status(400).json({ error: 'Query is required' });
     }
 
-    let allResults: any[] = [];
+    const [iconifyResults, brandResults] = await Promise.all([
+      searchIconifyRobust(query, 30),
+      searchSimpleIcons(query)
+    ]);
 
-    // Route based on requested Art Style
-    switch (artStyle) {
-      case 'Brand Logos': {
-        const [simpleRes, iconifyRes] = await Promise.all([
-          searchSimpleIcons(query),
-          searchIconify(query, 20)
-        ]);
-        allResults = [...simpleRes, ...iconifyRes];
-        break;
-      }
-      case '3D Illustrations':
-      case 'Colourful Flat Product Illustrations':
-      case 'Colourful Flat':
-      case 'Filled / Solid':
-      case 'Animated':
-      default: {
-        // Standard multi-library search via Iconify & Simple Icons
-        const [iconifyRes, simpleRes] = await Promise.all([
-          searchIconify(query, 25),
-          searchSimpleIcons(query)
-        ]);
-        allResults = [...iconifyRes, ...simpleRes];
-        break;
-      }
+    // Interleave / mix results round-robin (e.g. Iconify, SimpleIcons, Iconify, SimpleIcons...)
+    const mixedResults: any[] = [];
+    const maxLength = Math.max(iconifyResults.length, brandResults.length);
+    for (let i = 0; i < maxLength; i++) {
+      if (i < iconifyResults.length) mixedResults.push(iconifyResults[i]);
+      if (i < brandResults.length) mixedResults.push(brandResults[i]);
     }
 
-    // Deduplicate by iconName
+    // Deduplicate by iconName while preserving mixed order
     const seen = new Set();
-    const uniqueResults = allResults.filter(item => {
+    const uniqueMixedResults = mixedResults.filter(item => {
       if (seen.has(item.iconName)) return false;
       seen.add(item.iconName);
       return true;
@@ -136,8 +144,8 @@ app.post('/api/search-libraries', async (req, res) => {
 
     res.json({
       success: true,
-      found: uniqueResults.length > 0,
-      results: uniqueResults
+      found: uniqueMixedResults.length > 0,
+      results: uniqueMixedResults
     });
   } catch (error: any) {
     console.error('Library search error:', error);
@@ -148,7 +156,7 @@ app.post('/api/search-libraries', async (req, res) => {
 // Explicit Google AI Generation Endpoint (ONLY triggered by "Generate Using AI")
 app.post('/api/generate-ai-icon', async (req, res) => {
   try {
-    const { prompt, style = 'Modern Minimalist' } = req.body;
+    const { prompt, style = 'Colourful Flat Product Illustrations' } = req.body;
     if (!prompt) {
       return res.status(400).json({ error: 'Prompt is required' });
     }
