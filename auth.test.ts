@@ -26,6 +26,11 @@ test('auth rejects invalid input and cross-origin requests before provider acces
     assert.equal((await handleAuth(request('verify', { email: 'person@example.com', flow: 'reset', code: 'not-code' }), env)).status, 400);
     assert.equal((await handleAuth(request('recover', { email: 'person@example.com' }, 'https://attacker.test'), env)).status, 403);
     assert.equal((await handleAuth(request('signup', { name: 'Person', email: 'person@example.com', password: 'password123', role: 'admin' }), env)).status, 400);
+    assert.equal((await handleAuth(request('billing-quote', { plan: 'gold', firstName: '', lastName: 'Person', address: 'Address' }), env)).status, 400);
+    assert.equal((await handleAuth(request('billing-quote', { plan: 'gold', firstName: 'A', lastName: 'Person', address: 'Address', amount: 1 }), env)).status, 400);
+    assert.equal((await handleAuth(request('billing-quote', { plan: 'gold', firstName: 'A', lastName: 'Person', address: 'Address' }, 'https://attacker.test'), env)).status, 403);
+    assert.equal((await handleAuth(request('payment-status', { status: 'success' }), env)).status, 400);
+    assert.equal((await handleAuth(request('payment-status', {}, 'https://attacker.test'), env)).status, 403);
   } finally { globalThis.fetch = original; }
 });
 
@@ -63,7 +68,7 @@ test('auth fails closed without a rate limiter or client address', async () => {
 test('verified signup creates a persistent account and recovery authorization is single-use', async () => {
   const original = globalThis.fetch;
   const token = `${btoa('{}').replace(/=+$/, '')}.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).replace(/=+$/, '')}.c2ln`;
-  const user = { id: 'user-id', email: 'person@example.com', app_metadata: {}, user_metadata: {}, aud: 'authenticated', created_at: '2025-01-01T00:00:00Z' };
+  const user = { id: 'user-id', email: 'person@example.com', app_metadata: {}, user_metadata: { name: 'Person' }, aud: 'authenticated', created_at: '2025-01-01T00:00:00Z' };
   let account = '';
   const nonces = new Set<string>();
   const testEnv = { ...env, DB: { prepare(query: string) {
@@ -93,6 +98,25 @@ test('verified signup creates a persistent account and recovery authorization is
     assert.equal(signup.status, 200);
     assert.match((await signup.json()).accountId, /^\d{12}$/);
     assert.match(signup.headers.get('set-cookie') || '', /__Host-ig-account=/);
+    const accountCookie = (signup.headers.get('set-cookie') || '').split(';')[0];
+    const session = await handleAuth(new Request('https://example.test/api/auth/session', { headers: { 'CF-Connecting-IP': '192.0.2.1', Cookie: accountCookie } }), testEnv);
+    assert.equal(session.status, 200);
+    assert.deepEqual((await session.json()).profile, { name: 'Person', email: 'person@example.com' });
+    const billing = (plan: string, cookie = accountCookie) => new Request('https://example.test/api/auth/billing-quote', {
+      method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1', Cookie: cookie }, body: JSON.stringify({ plan, firstName: 'Test', lastName: 'Person', address: '123 Example Street' }),
+    });
+    assert.equal((await handleAuth(billing('gold', ''), testEnv)).status, 401);
+    const gold = await (await handleAuth(billing('gold'), testEnv)).json();
+    assert.deepEqual({ plan: gold.plan, currency: gold.currency, amount: gold.amount, tax: gold.tax, total: gold.total }, { plan: 'gold', currency: 'USD', amount: 300, tax: 54, total: 354 });
+    const platinum = await (await handleAuth(billing('platinum'), testEnv)).json();
+    assert.deepEqual({ plan: platinum.plan, currency: platinum.currency, amount: platinum.amount, tax: platinum.tax, total: platinum.total }, { plan: 'platinum', currency: 'USD', amount: 1000, tax: 180, total: 1180 });
+    const paymentStatus = (cookie: string) => new Request('https://example.test/api/auth/payment-status', {
+      method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1', Cookie: cookie }, body: '{}',
+    });
+    assert.equal((await handleAuth(paymentStatus(''), testEnv)).status, 401);
+    const status = await handleAuth(paymentStatus(accountCookie), testEnv);
+    assert.equal(status.status, 503);
+    assert.equal((await status.json()).error, 'Payment verification is not configured.');
     const recovery = await handleAuth(request('verify', { email: user.email, flow: 'reset', code: '123456' }), testEnv);
     assert.equal(recovery.status, 200);
     const cookie = (recovery.headers.get('set-cookie') || '').split(';')[0];

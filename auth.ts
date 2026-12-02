@@ -17,6 +17,19 @@ interface AuthEnv {
 
 const emailValid = (value: unknown): value is string => typeof value === 'string' && value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 const passwordValid = (value: unknown): value is string => typeof value === 'string' && value.length >= 8 && value.length <= 128;
+const billingFieldValid = (value: unknown, maximum: number): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= maximum && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value);
+
+function ticketToken(): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let token = '';
+  while (token.length < 12) {
+    for (const byte of crypto.getRandomValues(new Uint8Array(16))) {
+      if (byte < 252) token += alphabet[byte % alphabet.length];
+      if (token.length === 12) break;
+    }
+  }
+  return token;
+}
 
 function reply(body: object, status = 200, cookies: string[] = []): Response {
   const headers = new Headers({ 'Cache-Control': 'no-store' });
@@ -83,7 +96,7 @@ async function restore(client: SupabaseClient, request: Request, purpose: 'accou
 
 export async function handleAuth(request: Request, env: AuthEnv): Promise<Response> {
   const action = new URL(request.url).pathname.slice('/api/auth/'.length);
-  const known = ['signup', 'login', 'recover', 'resend', 'verify', 'new-password', 'session', 'logout'];
+  const known = ['signup', 'login', 'recover', 'resend', 'verify', 'new-password', 'session', 'logout', 'billing-quote', 'payment-status', 'support-ticket'];
   if (!known.includes(action)) return reply({ error: 'API endpoint not found.' }, 404);
   if (request.method !== (action === 'session' ? 'GET' : 'POST')) return reply({ error: 'Method not allowed.' }, 405);
   if (action !== 'session' && request.headers.get('Origin') !== new URL(request.url).origin) return reply({ error: 'Invalid request origin.' }, 403);
@@ -100,6 +113,9 @@ export async function handleAuth(request: Request, env: AuthEnv): Promise<Respon
   if (action === 'resend' && (!fields(input, ['email', 'flow']) || !emailValid(input.email) || (input.flow !== 'signup' && input.flow !== 'reset'))) return reply({ error: 'Invalid request.' }, 400);
   if (action === 'verify' && (!fields(input, ['email', 'flow', 'code']) || !emailValid(input.email) || (input.flow !== 'signup' && input.flow !== 'reset') || typeof input.code !== 'string' || !/^\d{6}$/.test(input.code))) return reply({ error: 'Enter a valid email and 6-digit code.' }, 400);
   if (action === 'new-password' && (!fields(input, ['password']) || !passwordValid(input.password))) return reply({ error: 'Password must be between 8 and 128 characters.' }, 400);
+  if (action === 'billing-quote' && (!fields(input, ['plan', 'firstName', 'lastName', 'address']) || (input.plan !== 'gold' && input.plan !== 'platinum') || !billingFieldValid(input.firstName, 100) || !billingFieldValid(input.lastName, 100) || !billingFieldValid(input.address, 500))) return reply({ error: 'Enter a valid plan, first name, last name, and full address.' }, 400);
+  if (action === 'payment-status' && !fields(input, [])) return reply({ error: 'Invalid request.' }, 400);
+  if (action === 'support-ticket' && (!fields(input, ['email', 'issue']) || !emailValid(input.email) || !billingFieldValid(input.issue, 2000))) return reply({ error: 'Enter a valid email address and describe your issue (up to 2000 characters).' }, 400);
 
   if (!env.SUPABASE_URL || !env.SUPABASE_PUBLISHABLE_KEY || !env.AUTH_SESSION_KEY || !env.AUTH_RATE_GATE) return reply({ error: 'Account service is not configured.' }, 503);
   const address = request.headers.get('CF-Connecting-IP');
@@ -108,10 +124,18 @@ export async function handleAuth(request: Request, env: AuthEnv): Promise<Respon
     const email = typeof input.email === 'string' ? input.email.trim() : '';
     const sendingCode = action === 'signup' || action === 'recover' || action === 'resend';
     const emailHash = sendingCode ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email.toLowerCase()))), byte => byte.toString(16).padStart(2, '0')).join('') : undefined;
-    const gate = env.AUTH_RATE_GATE.get(env.AUTH_RATE_GATE.idFromName('global'));
+    const gate = env.AUTH_RATE_GATE.get(env.AUTH_RATE_GATE.idFromName(action === 'support-ticket' ? 'support-tickets' : 'global'));
     const admission = await gate.fetch(new Request('https://auth-gate.internal/', { method: 'POST', body: JSON.stringify({ client: address, emailHash }) }));
     if (admission.status === 429) return reply({ error: 'Too many requests. Please try again later.' }, 429);
     if (!admission.ok) throw new Error('Auth gate unavailable');
+    if (action === 'support-ticket') {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const token = ticketToken();
+        const saved = await database(env).prepare('INSERT INTO support_tickets (token, email, issue, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(token) DO NOTHING RETURNING token').bind(token, email, (input.issue as string).trim(), Date.now()).first<{ token: string }>();
+        if (saved?.token === token) return reply({ token }, 201);
+      }
+      throw new Error('Unable to allocate ticket token');
+    }
     const url = new URL(env.SUPABASE_URL);
     if (url.protocol !== 'https:') throw new Error('Invalid Supabase URL');
     const client = createClient(url.origin, env.SUPABASE_PUBLISHABLE_KEY, {
@@ -155,7 +179,19 @@ export async function handleAuth(request: Request, env: AuthEnv): Promise<Respon
     if (action === 'session') {
       const current = await restore(client, request, 'account', secret);
       if (!current) return reply({ error: 'Not signed in.' }, 401, [clearSessionCookie('account')]);
-      return reply({ accountId: await accountId(env, current.user.id) }, 200, [await sessionCookie(current.session, 'account', secret)]);
+      return reply({ accountId: await accountId(env, current.user.id), profile: { name: typeof current.user.user_metadata.name === 'string' ? current.user.user_metadata.name : '', email: current.user.email ?? '' } }, 200, [await sessionCookie(current.session, 'account', secret)]);
+    }
+    if (action === 'billing-quote') {
+      const current = await restore(client, request, 'account', secret);
+      if (!current) return reply({ error: 'Please sign in to continue.' }, 401, [clearSessionCookie('account')]);
+      const amount = input.plan === 'gold' ? 300 : 1000;
+      const tax = Math.round(amount * 18 / 100);
+      return reply({ plan: input.plan, currency: 'USD', amount, tax, total: amount + tax, startDate: new Date().toISOString().slice(0, 10) }, 200, [await sessionCookie(current.session, 'account', secret)]);
+    }
+    if (action === 'payment-status') {
+      const current = await restore(client, request, 'account', secret);
+      if (!current) return reply({ error: 'Please sign in to check your payment.' }, 401, [clearSessionCookie('account')]);
+      return reply({ error: 'Payment verification is not configured.' }, 503, [await sessionCookie(current.session, 'account', secret)]);
     }
     if (action === 'new-password') {
       const recovery = await restore(client, request, 'recovery', secret);

@@ -5,9 +5,14 @@
 
 import React, { useState } from 'react';
 import JSZip from 'jszip';
-import { Download, Sparkles } from 'lucide-react';
+import { ChevronDown, CircleHelp, CreditCard, Download, LoaderCircle, LogOut, Sparkles, UserRound } from 'lucide-react';
 import { parseExportOptions, pickOption, type ExportBackground, type ExportFormat, type ExportOption } from './exportOptions';
 import AuthFlow from './AuthFlow';
+import AccountPages from './AccountPages';
+import PlansPage from './PlansPage';
+import BillingFlow from './BillingFlow';
+import PaymentConfirmation from './PaymentConfirmation';
+import HelpPage from './HelpPage';
 
 interface IconCandidate {
   id: string;
@@ -42,11 +47,19 @@ const SHOWCASE_ICONS = [
   { name: 'Access Node', style: 'Brand Logos', bg: 'bg-zinc-50', symbol: '👤' },
 ];
 
-type View = 'home' | 'generator' | 'login' | 'signup' | 'forgot-password' | 'verify-email' | 'new-password';
+type View = 'home' | 'generator' | 'profile' | 'delete-account' | 'plans' | 'help' | 'billing' | 'review' | 'payment-return' | 'payment-confirmation' | 'login' | 'signup' | 'forgot-password' | 'verify-email' | 'new-password';
 
 const VIEW_PATHS: Record<View, string> = {
   home: '/',
   generator: '/generateicons',
+  profile: '/profile',
+  'delete-account': '/delete-account',
+  plans: '/plans',
+  help: '/help',
+  billing: '/billing',
+  review: '/review',
+  'payment-return': '/payment/return',
+  'payment-confirmation': '/payment/confirmation',
   login: '/login',
   signup: '/signup',
   'forgot-password': '/resetpassword',
@@ -62,12 +75,25 @@ function viewFromPath(pathname: string): View {
 
 export default function App() {
   const [currentView, setView] = useState<View>(() => viewFromPath(window.location.pathname));
+  const [billingPlan, setBillingPlan] = useState(() => new URLSearchParams(window.location.search).get('plan'));
   const [accountId, setAccountId] = useState<string | null>(null);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState('');
+  const accountMenuRef = React.useRef<HTMLDivElement>(null);
+  const signOutDialogRef = React.useRef<HTMLDialogElement>(null);
   const sessionVersion = React.useRef(0);
   const setCurrentView = (view: View, verifiedAccountId?: string) => {
     const generatorAccountId = verifiedAccountId ?? accountId;
     const path = view === 'generator' && generatorAccountId ? `/GENERATEICON/${generatorAccountId}` : VIEW_PATHS[view];
     if (window.location.pathname !== path) window.history.pushState(null, '', path);
+    setView(view);
+    window.scrollTo(0, 0);
+  };
+  const setBillingView = (view: 'billing' | 'review', plan: 'gold' | 'platinum') => {
+    const path = `${VIEW_PATHS[view]}?plan=${plan}`;
+    if (`${window.location.pathname}${window.location.search}` !== path) window.history.pushState(null, '', path);
+    setBillingPlan(plan);
     setView(view);
     window.scrollTo(0, 0);
   };
@@ -81,16 +107,20 @@ export default function App() {
     return () => controller.abort();
   }, []);
   const signOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    setSignOutError('');
     try {
       const response = await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
       if (!response.ok) throw new Error('Unable to sign out. Please try again.');
       sessionVersion.current++;
       setAccountId(null);
+      signOutDialogRef.current?.close();
       window.history.pushState(null, '', '/generateicons');
       setView('generator');
     } catch {
-      alert('Unable to sign out. Please try again.');
-    }
+      setSignOutError('Unable to sign out. Please try again.');
+    } finally { setSigningOut(false); }
   };
   const [inputNames, setInputNames] = useState<string>('Home');
   const [selectedStyle, setSelectedStyle] = useState<string>('Colourful Flat Product Illustrations');
@@ -108,10 +138,26 @@ export default function App() {
   const [optionsAttempt, setOptionsAttempt] = useState(0);
 
   React.useEffect(() => {
-    const handlePopState = () => setView(viewFromPath(window.location.pathname));
+    const handlePopState = () => { setView(viewFromPath(window.location.pathname)); setBillingPlan(new URLSearchParams(window.location.search).get('plan')); };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
+
+  React.useEffect(() => {
+    if (!accountMenuOpen) return;
+    const closeOutside = (event: MouseEvent) => {
+      if (!accountMenuRef.current?.contains(event.target as Node)) setAccountMenuOpen(false);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setAccountMenuOpen(false);
+    };
+    document.addEventListener('mousedown', closeOutside);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('mousedown', closeOutside);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [accountMenuOpen]);
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -604,16 +650,25 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2 sm:gap-4">
-          <button
+          {currentView !== 'generator' && <button
             onClick={() => setCurrentView('generator')}
             className="px-4 py-2 rounded-xl bg-white hover:bg-blue-50 text-blue-950 font-semibold text-xs tracking-wide transition-all shadow-sm"
           >
             Generate Icons
-          </button>
-          {currentView === 'generator' && accountId ? (
-            <button type="button" onClick={signOut} className="px-3 py-2 rounded-md border border-blue-400 text-white hover:bg-blue-900 font-semibold text-xs transition-colors">
-              Sign out
-            </button>
+          </button>}
+          {accountId ? (
+            <div className="relative" ref={accountMenuRef}>
+              <button type="button" aria-expanded={accountMenuOpen} aria-haspopup="true" onClick={() => setAccountMenuOpen(open => !open)} className="px-3 py-2 rounded-md border border-blue-400 text-white hover:bg-blue-900 font-semibold text-xs transition-colors flex items-center gap-2">
+                <UserRound className="w-4 h-4" aria-hidden="true" /> My Account <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+              {accountMenuOpen && <div className="absolute right-0 mt-2 w-56 rounded-md border border-zinc-200 bg-white p-1 text-zinc-800 shadow-lg z-50">
+                <button type="button" onClick={() => { setAccountMenuOpen(false); setCurrentView('profile'); }} className="flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-sm hover:bg-zinc-100"><UserRound className="w-4 h-4" aria-hidden="true" /> My profile</button>
+                <button type="button" onClick={() => { setAccountMenuOpen(false); setCurrentView('plans'); }} className="flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-sm hover:bg-zinc-100"><CreditCard className="w-4 h-4" aria-hidden="true" /> Subscription &amp; Billing</button>
+                <button type="button" onClick={() => { setAccountMenuOpen(false); setCurrentView('help'); }} className="flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-sm hover:bg-zinc-100"><CircleHelp className="w-4 h-4" aria-hidden="true" /> Help</button>
+                <div className="my-1 border-t border-zinc-100" />
+                <button type="button" onClick={() => { setAccountMenuOpen(false); setSignOutError(''); signOutDialogRef.current?.showModal(); }} className="flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-sm hover:bg-zinc-100"><LogOut className="w-4 h-4" aria-hidden="true" /> Logout</button>
+              </div>}
+            </div>
           ) : currentView === 'generator' && (
             <a href="/login" onClick={event => { if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) { event.preventDefault(); setCurrentView('login'); } }} className="px-4 py-2 rounded-md border border-blue-400 text-white hover:bg-blue-900 font-semibold text-xs transition-colors">
               Sign In
@@ -621,6 +676,18 @@ export default function App() {
           )}
         </div>
       </header>
+
+      <dialog ref={signOutDialogRef} aria-labelledby="sign-out-title" onCancel={event => { if (signingOut) event.preventDefault(); }} className="m-auto w-[calc(100%-2rem)] max-w-md rounded-lg border border-zinc-200 bg-white p-0 text-zinc-900 shadow-xl backdrop:bg-black/50">
+        <div className="p-6">
+          <h2 id="sign-out-title" className="text-lg font-bold">Sign out?</h2>
+          <p className="mt-3 text-sm text-zinc-600">Are you sure you want to sign out of your account?</p>
+          {signOutError && <p role="alert" className="mt-4 text-sm text-red-700">{signOutError}</p>}
+          <div className="mt-6 flex flex-wrap justify-end gap-3">
+            <button type="button" disabled={signingOut} onClick={() => signOutDialogRef.current?.close()} className="min-h-10 rounded-md border border-zinc-300 bg-white px-4 py-2 text-sm font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50">Cancel</button>
+            <button type="button" disabled={signingOut} onClick={() => void signOut()} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md bg-blue-950 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-900 disabled:opacity-50">{signingOut && <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />}{signingOut ? 'Signing out...' : 'Sign out'}</button>
+          </div>
+        </div>
+      </dialog>
 
       {/* Conditional View: Home vs Generator */}
       {currentView === 'home' ? (
@@ -1105,6 +1172,16 @@ export default function App() {
           </div>
 
         </main>
+      ) : currentView === 'profile' || currentView === 'delete-account' ? (
+        <AccountPages view={currentView} navigate={setCurrentView} onDeleted={() => { sessionVersion.current++; setAccountId(null); }} />
+      ) : currentView === 'plans' ? (
+        <PlansPage onBack={() => setCurrentView('generator')} onSubscribe={plan => setBillingView('billing', plan)} />
+      ) : currentView === 'help' ? (
+        <HelpPage onBack={() => setCurrentView('generator')} />
+      ) : currentView === 'billing' || currentView === 'review' ? (
+        <BillingFlow view={currentView} plan={billingPlan} navigate={setBillingView} onPlans={() => setCurrentView('plans')} onSignIn={() => setCurrentView('login')} />
+      ) : currentView === 'payment-return' || currentView === 'payment-confirmation' ? (
+        <PaymentConfirmation onComplete={() => { window.history.replaceState(null, '', VIEW_PATHS['payment-confirmation']); setView('payment-confirmation'); }} onGenerator={() => setCurrentView('generator')} onPlans={() => setCurrentView('plans')} onSignIn={() => setCurrentView('login')} />
       ) : (
         <AuthFlow view={currentView} navigate={setCurrentView} onAuthenticated={verifiedAccountId => {
           sessionVersion.current++;
