@@ -85,6 +85,7 @@ test('verified signup creates a persistent account and recovery authorization is
       async first<T>() {
         if (query.startsWith('SELECT account_id')) return (account ? { account_id: account } : null) as T | null;
         if (query.startsWith('SELECT mobile_code')) return { mobile_code: '+91', currency_code_3: 'USD', currency_symbol: '$', final_gold_price: 3, final_platinum_price: 10 } as T;
+        if (query.startsWith('SELECT id, plan_name')) return { id: values[0] === 'Gold' ? 1 : 2, plan_name: values[0], duration_days: 30, plan_details: null } as T;
         if (query.startsWith('INSERT INTO billing_profiles')) return { user_id: values[0] } as T;
         if (query.startsWith('DELETE FROM auth_recovery_tokens')) return (nonces.delete(String(values[0])) ? { nonce: values[0] } : null) as T | null;
         return null;

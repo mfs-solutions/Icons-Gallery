@@ -26,7 +26,7 @@ type RazorpayPayment = {
   captured: boolean;
 };
 
-export type VerifiedPayment = { status: 'success'; startDate: string; paymentId: string } | { status: 'pending' | 'failed' };
+export type VerifiedPayment = { status: 'success'; startDate: string; purchasedAt: string; paymentId: string } | { status: 'pending' | 'failed' };
 
 async function request<T>(config: RazorpayConfig, path: string, options?: { method: 'POST'; body: object }): Promise<T> {
   if (!config.keyId || !config.keySecret) throw new Error('Razorpay is not configured');
@@ -86,5 +86,5 @@ export async function verifyOrderPayment(config: RazorpayConfig, orderId: string
   if (payment.id !== verifiedPaymentId || payment.order_id !== orderId || payment.amount !== expectedAmount || payment.currency !== expectedCurrency || payment.status !== 'captured' || !payment.captured || payment.amount_refunded !== 0 || !Number.isSafeInteger(payment.created_at) || payment.created_at < 1) return { status: 'failed' };
   const date = new Date(payment.created_at * 1000);
   if (Number.isNaN(date.getTime())) return { status: 'pending' };
-  return { status: 'success', startDate: date.toISOString().slice(0, 10), paymentId: payment.id };
+  return { status: 'success', startDate: date.toISOString().slice(0, 10), purchasedAt: date.toISOString(), paymentId: payment.id };
 }

@@ -1,7 +1,8 @@
 import { verifyOrderPayment, verifyWebhookSignature } from './razorpay.ts';
+import { recordPaidPurchase } from './purchasePersistence.ts';
 
 interface Statement {
-  bind(...values: (string | number)[]): Statement;
+  bind(...values: (string | number | null)[]): Statement;
   first<T>(): Promise<T | null>;
   run(): Promise<unknown>;
 }
@@ -54,14 +55,14 @@ export async function handleRazorpayWebhook(request: Request, env: WebhookEnv): 
   const db = env.DB as { prepare(query: string): Statement };
   try {
     if (await db.prepare('SELECT event_id FROM razorpay_webhook_events WHERE event_id = ?').bind(eventId).first()) return new Response(null, { status: 204 });
-    const checkout = await db.prepare('SELECT reference, amount, currency FROM payment_orders WHERE order_id = ?').bind(orderId).first<{ reference: string; amount: number; currency: string }>();
+    const checkout = await db.prepare('SELECT reference, user_id, plan, plan_id, amount_minor, amount_major, currency, duration_days, plan_snapshot FROM purchase_checkouts WHERE provider_order_id = ?').bind(orderId).first<{ reference: string; user_id: string; plan: 'gold' | 'platinum'; plan_id: number; amount_minor: number; amount_major: number; currency: string; duration_days: number; plan_snapshot: string }>();
     if (!checkout) return new Response(null, { status: 204 });
-    const result = await verifyOrderPayment({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET }, orderId, checkout.amount, checkout.currency, typeof paymentId === 'string' ? paymentId : undefined);
+    const result = await verifyOrderPayment({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET }, orderId, checkout.amount_minor, checkout.currency, typeof paymentId === 'string' ? paymentId : undefined);
     if (result.status === 'pending') return new Response(null, { status: 503 });
     if (result.status === 'success') {
-      await db.prepare("UPDATE payment_orders SET state = 'success', payment_id = ?, start_date = ?, updated_at = ? WHERE reference = ?").bind(result.paymentId, result.startDate, Date.now(), checkout.reference).run();
+      await recordPaidPurchase(db, { reference: checkout.reference, userId: checkout.user_id, planId: checkout.plan_id, planName: checkout.plan === 'gold' ? 'Gold' : 'Platinum', planSnapshot: checkout.plan_snapshot, price: checkout.amount_major, currency: checkout.currency, durationDays: checkout.duration_days, paymentId: result.paymentId, orderId, paymentSignature: null, purchasedAt: result.purchasedAt });
     } else {
-      await db.prepare("UPDATE payment_orders SET state = 'failed', updated_at = ? WHERE reference = ?").bind(Date.now(), checkout.reference).run();
+      await db.prepare("UPDATE purchase_checkouts SET state = 'failed', updated_at = ? WHERE reference = ?").bind(Date.now(), checkout.reference).run();
     }
     await db.prepare('INSERT INTO razorpay_webhook_events (event_id, received_at) VALUES (?, ?) ON CONFLICT(event_id) DO NOTHING').bind(eventId, Date.now()).run();
     return new Response(null, { status: 204 });

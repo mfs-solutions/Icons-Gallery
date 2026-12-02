@@ -5,13 +5,14 @@
 
 import React, { useState } from 'react';
 import JSZip from 'jszip';
-import { ChevronDown, CircleHelp, CreditCard, Download, LoaderCircle, LogOut, Sparkles, UserRound } from 'lucide-react';
+import { ChevronDown, CircleHelp, CreditCard, Download, LoaderCircle, LogOut, ReceiptText, Sparkles, UserRound } from 'lucide-react';
 import { parseExportOptions, pickOption, type ExportBackground, type ExportFormat, type ExportOption } from './exportOptions';
 import AuthFlow from './AuthFlow';
 import AccountPages from './AccountPages';
 import PlansPage from './PlansPage';
 import BillingFlow from './BillingFlow';
 import PaymentConfirmation from './PaymentConfirmation';
+import PurchasesPage from './PurchasesPage';
 import HelpPage from './HelpPage';
 import LegalPages from './LegalPages';
 
@@ -48,7 +49,7 @@ const SHOWCASE_ICONS = [
   { name: 'Access Node', style: 'Brand Logos', bg: 'bg-zinc-50', symbol: '👤' },
 ];
 
-type View = 'home' | 'generator' | 'profile' | 'delete-account' | 'plans' | 'help' | 'privacy-policy' | 'terms-and-conditions' | 'refund-policy' | 'billing' | 'review' | 'payment-return' | 'payment-confirmation' | 'login' | 'signup' | 'forgot-password' | 'verify-email' | 'new-password';
+type View = 'home' | 'generator' | 'profile' | 'delete-account' | 'plans' | 'purchases' | 'help' | 'privacy-policy' | 'terms-and-conditions' | 'refund-policy' | 'billing' | 'review' | 'payment-return' | 'payment-confirmation' | 'login' | 'signup' | 'forgot-password' | 'verify-email' | 'new-password';
 
 const VIEW_PATHS: Record<View, string> = {
   home: '/',
@@ -56,6 +57,7 @@ const VIEW_PATHS: Record<View, string> = {
   profile: '/profile',
   'delete-account': '/delete-account',
   plans: '/plans',
+  purchases: '/purchases',
   help: '/help',
   'privacy-policy': '/privacy-policy',
   'terms-and-conditions': '/terms-and-conditions',
@@ -668,6 +670,7 @@ export default function App() {
               {accountMenuOpen && <div className="absolute right-0 mt-2 w-56 rounded-md border border-zinc-200 bg-white p-1 text-zinc-800 shadow-lg z-50">
                 <button type="button" onClick={() => { setAccountMenuOpen(false); setCurrentView('profile'); }} className="flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-sm hover:bg-zinc-100"><UserRound className="w-4 h-4" aria-hidden="true" /> My profile</button>
                 <button type="button" onClick={() => { setAccountMenuOpen(false); setCurrentView('plans'); }} className="flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-sm hover:bg-zinc-100"><CreditCard className="w-4 h-4" aria-hidden="true" /> Plans &amp; Payments</button>
+                <button type="button" onClick={() => { setAccountMenuOpen(false); setCurrentView('purchases'); }} className="flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-sm hover:bg-zinc-100"><ReceiptText className="w-4 h-4" aria-hidden="true" /> Purchases</button>
                 <button type="button" onClick={() => { setAccountMenuOpen(false); setCurrentView('help'); }} className="flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-sm hover:bg-zinc-100"><CircleHelp className="w-4 h-4" aria-hidden="true" /> Help</button>
                 <div className="my-1 border-t border-zinc-100" />
                 <button type="button" onClick={() => { setAccountMenuOpen(false); setSignOutError(''); signOutDialogRef.current?.showModal(); }} className="flex w-full items-center gap-3 rounded px-3 py-2.5 text-left text-sm hover:bg-zinc-100"><LogOut className="w-4 h-4" aria-hidden="true" /> Logout</button>
@@ -1180,6 +1183,8 @@ export default function App() {
         <AccountPages view={currentView} navigate={setCurrentView} onDeleted={() => { sessionVersion.current++; setAccountId(null); }} />
       ) : currentView === 'plans' ? (
         <PlansPage onBack={() => setCurrentView('generator')} onSubscribe={plan => setBillingView('billing', plan)} />
+      ) : currentView === 'purchases' ? (
+        <PurchasesPage onBack={() => setCurrentView('generator')} onPlans={() => setCurrentView('plans')} onSignIn={() => setCurrentView('login')} />
       ) : currentView === 'help' ? (
         <HelpPage onBack={() => setCurrentView('generator')} />
       ) : currentView === 'privacy-policy' || currentView === 'terms-and-conditions' || currentView === 'refund-policy' ? (

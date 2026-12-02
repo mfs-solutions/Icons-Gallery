@@ -32,6 +32,8 @@ export async function finishDeletion(env: DeletionEnv, deletion: Deletion): Prom
     const db = dbFrom(env);
     await db.batch([
       db.prepare('DELETE FROM billing_profiles WHERE user_id = ?').bind(deletion.user_id),
+      db.prepare('DELETE FROM purchase_checkouts WHERE user_id = ?').bind(deletion.user_id),
+      db.prepare('DELETE FROM purchases WHERE user_id = ?').bind(deletion.user_id),
       db.prepare('DELETE FROM subscription_checkouts WHERE user_id = ?').bind(deletion.user_id),
       db.prepare('DELETE FROM support_tickets WHERE lower(email) = lower(?) AND created_at <= ?').bind(deletion.email, deletion.created_at),
       db.prepare('DELETE FROM auth_accounts WHERE user_id = ?').bind(deletion.user_id),

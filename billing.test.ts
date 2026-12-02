@@ -18,6 +18,7 @@ test('billing details are saved and retrieved for the verified user only', async
   db.exec(readFileSync(new URL('./migrations/0007_billing_address_fields.sql', import.meta.url), 'utf8'));
   db.exec(readFileSync(new URL('./migrations/0008_billing_quotes.sql', import.meta.url), 'utf8'));
   db.exec(readFileSync(new URL('./migrations/0009_one_time_payment_orders.sql', import.meta.url), 'utf8'));
+  db.exec(readFileSync(new URL('./migrations/0010_purchase_history.sql', import.meta.url), 'utf8'));
   db.exec("CREATE TABLE countries (iso_code_2 TEXT PRIMARY KEY, mobile_code TEXT, currency_code_3 TEXT, currency_symbol TEXT, final_gold_price REAL, final_platinum_price REAL); INSERT INTO countries VALUES ('IN', '+91', 'INR', '₹', 491.19, 982.38), ('GB', '+44', 'GBP', '£', 4.50, 9.00), ('AG', '+1268', 'XCD', 'EC$', 8.00, 16.00)");
   db.prepare('INSERT INTO auth_accounts (user_id, account_id) VALUES (?, ?)').run('verified-user', '123456789012');
   const secret = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
@@ -26,7 +27,7 @@ test('billing details are saved and retrieved for the verified user only', async
   const env = {
     SUPABASE_URL: 'https://example.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'test-key', AUTH_SESSION_KEY: secret,
     AUTH_RATE_GATE: { idFromName() { return 'global'; }, get() { return { async fetch() { return new Response(null, { status: 204 }); } }; } },
-    DB: { prepare(query: string) { return { bind(...values: (string | number)[]) { return { async first<T>() { return db.prepare(query).get(...values) as T | null; }, async run() { return db.prepare(query).run(...values); } }; } }; } },
+    DB: { prepare(query: string) { return { bind(...values: (string | number)[]) { return { async first<T>() { return db.prepare(query).get(...values) as T | null; }, async all<T>() { return { results: db.prepare(query).all(...values) as T[] }; }, async run() { return db.prepare(query).run(...values); } }; } }; } },
   };
   const original = globalThis.fetch;
   globalThis.fetch = async input => {
@@ -61,7 +62,7 @@ test('billing details are saved and retrieved for the verified user only', async
 
 test('one-time payments use country final prices and can be manually repeated', async () => {
   const db = new DatabaseSync(':memory:');
-  for (const migration of ['0002_auth_accounts.sql', '0004_billing_profiles.sql', '0005_subscription_checkouts.sql', '0006_account_deletions.sql', '0007_billing_address_fields.sql', '0008_billing_quotes.sql', '0009_one_time_payment_orders.sql']) db.exec(readFileSync(new URL(`./migrations/${migration}`, import.meta.url), 'utf8'));
+  for (const migration of ['0002_auth_accounts.sql', '0004_billing_profiles.sql', '0005_subscription_checkouts.sql', '0006_account_deletions.sql', '0007_billing_address_fields.sql', '0008_billing_quotes.sql', '0009_one_time_payment_orders.sql', '0010_purchase_history.sql']) db.exec(readFileSync(new URL(`./migrations/${migration}`, import.meta.url), 'utf8'));
   db.exec("CREATE TABLE countries (iso_code_2 TEXT PRIMARY KEY, mobile_code TEXT, currency_code_3 TEXT, currency_symbol TEXT, final_gold_price REAL, final_platinum_price REAL); INSERT INTO countries VALUES ('IN', '+91', 'INR', '₹', 491.19, 982.38)");
   db.prepare('INSERT INTO auth_accounts (user_id, account_id) VALUES (?, ?)').run('verified-user', '123456789012');
   const secret = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
@@ -71,7 +72,7 @@ test('one-time payments use country final prices and can be manually repeated', 
     SUPABASE_URL: 'https://example.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'test-key', AUTH_SESSION_KEY: secret,
     RAZORPAY_KEY_ID: 'test-id', RAZORPAY_KEY_SECRET: 'test-secret', RAZORPAY_WEBHOOK_SECRET: 'webhook-secret', RAZORPAY_CHECKOUT_ENABLED: 'true',
     AUTH_RATE_GATE: { idFromName() { return 'global'; }, get() { return { async fetch() { return new Response(null, { status: 204 }); } }; } },
-    DB: { prepare(query: string) { return { bind(...values: (string | number)[]) { return { async first<T>() { return db.prepare(query).get(...values) as T | null; }, async run() { return db.prepare(query).run(...values); } }; } }; } },
+    DB: { prepare(query: string) { return { bind(...values: (string | number)[]) { return { async first<T>() { return db.prepare(query).get(...values) as T | null; }, async all<T>() { return { results: db.prepare(query).all(...values) as T[] }; }, async run() { return db.prepare(query).run(...values); } }; } }; } },
   };
   const original = globalThis.fetch;
   let created = 0;
@@ -106,7 +107,7 @@ test('one-time payments use country final prices and can be manually repeated', 
     assert.equal((await handleAuth(post('payment-checkout', { quoteId: quote.quoteId }), env)).status, 409);
     db.prepare('UPDATE billing_profiles SET quote_time = ? WHERE user_id = ?').run(Date.now(), user.id);
     assert.equal((await handleAuth(post('payment-checkout', { quoteId: quote.quoteId }), env)).status, 503);
-    assert.equal(db.prepare('SELECT state FROM payment_orders WHERE user_id = ?').get(user.id)?.state, 'failed');
+    assert.equal(db.prepare('SELECT state FROM purchase_checkouts WHERE user_id = ?').get(user.id)?.state, 'failed');
     const checkout = await handleAuth(post('payment-checkout', { quoteId: quote.quoteId }), env);
     assert.equal(checkout.status, 200);
     assert.deepEqual(await checkout.json(), { keyId: 'test-id', orderId, name: 'First Person', email: 'person@example.com', contact: '+919876543210' });
@@ -118,16 +119,23 @@ test('one-time payments use country final prices and can be manually repeated', 
     const verified = await handleAuth(post('payment-verify', { orderId, paymentId, signature }), env);
     assert.equal(verified.status, 200);
     assert.deepEqual(await verified.json(), { status: 'success', plan: 'gold', startDate: '2026-12-02' });
-    assert.equal(db.prepare('SELECT state FROM payment_orders WHERE user_id = ?').get(user.id)?.state, 'success');
+    const checkoutRow = db.prepare('SELECT state, plan_id, purchase_id, payment_id, provider_order_id FROM purchase_checkouts WHERE user_id = ?').get(user.id);
+    assert.deepEqual({ state: checkoutRow?.state, plan_id: checkoutRow?.plan_id, payment_id: checkoutRow?.payment_id, provider_order_id: checkoutRow?.provider_order_id }, { state: 'paid', plan_id: 1, payment_id: paymentId, provider_order_id: orderId });
+    assert.ok(typeof checkoutRow?.purchase_id === 'string');
+    const purchasesResponse = await handleAuth(new Request('https://example.test/api/auth/purchases', { headers: { 'CF-Connecting-IP': '192.0.2.1', Cookie: cookie } }), env);
+    assert.equal(purchasesResponse.status, 200);
+    const purchaseHistory = await purchasesResponse.json();
+    assert.equal(purchaseHistory.purchases.length, 1);
+    assert.deepEqual({ plan_id: purchaseHistory.purchases[0].plan_id, plan_name: purchaseHistory.purchases[0].plan_name, amount_paid: purchaseHistory.purchases[0].amount_paid, currency_code: purchaseHistory.purchases[0].currency_code, payment_status: purchaseHistory.purchases[0].payment_status, purchase_status: purchaseHistory.purchases[0].purchase_status }, { plan_id: 1, plan_name: 'Gold', amount_paid: 491.19, currency_code: 'INR', payment_status: 'paid', purchase_status: 'active' });
 
-    db.prepare("UPDATE payment_orders SET state = 'created', payment_id = NULL WHERE user_id = ?").run(user.id);
+    db.prepare("UPDATE purchase_checkouts SET state = 'created', payment_id = NULL WHERE user_id = ?").run(user.id);
     const body = JSON.stringify({ event: 'payment.captured', payload: { payment: { entity: { id: paymentId, order_id: orderId } } } });
     const webhookSignature = createHmac('sha256', env.RAZORPAY_WEBHOOK_SECRET).update(body).digest('hex');
     const webhook = (signatureValue: string) => new Request('https://example.test/api/razorpay/webhook', { method: 'POST', headers: { 'x-razorpay-event-id': 'event_123', 'x-razorpay-signature': signatureValue }, body });
     assert.equal((await handleRazorpayWebhook(webhook('0'.repeat(64)), env)).status, 401);
-    assert.equal(db.prepare('SELECT state FROM payment_orders WHERE user_id = ?').get(user.id)?.state, 'created');
+    assert.equal(db.prepare('SELECT state FROM purchase_checkouts WHERE user_id = ?').get(user.id)?.state, 'created');
     assert.equal((await handleRazorpayWebhook(webhook(webhookSignature), env)).status, 204);
-    assert.equal(db.prepare('SELECT state FROM payment_orders WHERE user_id = ?').get(user.id)?.state, 'success');
+    assert.equal(db.prepare('SELECT state FROM purchase_checkouts WHERE user_id = ?').get(user.id)?.state, 'paid');
     assert.equal((await handleRazorpayWebhook(webhook(webhookSignature), env)).status, 204);
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM razorpay_webhook_events').get()?.count, 1);
 

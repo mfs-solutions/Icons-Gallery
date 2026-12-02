@@ -46,7 +46,7 @@ export default function PlansPage({ onBack, onSubscribe }: { onBack: () => void;
         <div className="border-b border-zinc-200 pb-6">
           <p className="mb-2 text-xs font-semibold uppercase text-blue-800">My Account</p>
           <h2 className="text-2xl font-bold text-zinc-950">Plans &amp; Payments</h2>
-          <p className="mt-2 text-sm text-zinc-600">Choose a plan. Payment is one-time; renew manually after one month.</p>
+          <p className="mt-2 text-sm text-zinc-600">Choose a plan. Its access duration is shown at checkout; payments are one-time.</p>
         </div>
         <div className="grid items-stretch gap-5 py-7 md:grid-cols-2">
           {plans.map(plan => {
@@ -60,7 +60,7 @@ export default function PlansPage({ onBack, onSubscribe }: { onBack: () => void;
                     <p className="mt-1 text-sm text-zinc-600">{plan.description}</p>
                   </div>
                   <p className="mt-7 text-sm font-semibold text-zinc-800">Price depends on billing country</p>
-                  <p className="mt-1 text-sm text-zinc-500">One month of access · one-time payment</p>
+                  <p className="mt-1 text-sm text-zinc-500">Access duration shown at checkout · one-time payment</p>
                   <div className="mt-7 flex-1 border-t border-zinc-200 pt-6">
                     <p className="text-xs font-semibold uppercase text-zinc-500">Included</p>
                     <ul className="mt-4 space-y-3">

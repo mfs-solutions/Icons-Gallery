@@ -3,7 +3,7 @@ import { ArrowLeft, LoaderCircle, LockKeyhole } from 'lucide-react';
 import { isSupportedCountry, type CountryCode } from 'libphonenumber-js/min';
 
 type Plan = 'gold' | 'platinum';
-export type Quote = { plan: Plan; currency: string; currencySymbol: string; price: number; formattedPrice: string; quoteId: string; startDate: string };
+export type Quote = { plan: Plan; planId: number; durationDays: number; planSnapshot: string; currency: string; currencySymbol: string; price: number; formattedPrice: string; quoteId: string; startDate: string };
 
 interface BillingFlowProps {
   view: 'billing' | 'review';
@@ -139,7 +139,7 @@ export default function BillingFlow({ view, plan, navigate, onPlans, onSignIn, o
       if (controller.signal.aborted) return;
       if (response.status === 401) setNeedsSignIn(true);
       if (!response.ok) throw new Error(result.error || 'Unable to prepare your review. Please try again.');
-      if (result.plan !== validPlan || typeof result.currency !== 'string' || !/^[A-Z]{3}$/.test(result.currency) || typeof result.currencySymbol !== 'string' || !result.currencySymbol || !Number.isFinite(result.price) || result.price <= 0 || typeof result.formattedPrice !== 'string' || !result.formattedPrice || typeof result.quoteId !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(result.startDate)) throw new Error('Unable to verify your plan details. Please try again.');
+      if (result.plan !== validPlan || !Number.isSafeInteger(result.planId) || result.planId < 1 || !Number.isSafeInteger(result.durationDays) || result.durationDays < 1 || typeof result.planSnapshot !== 'string' || !result.planSnapshot || typeof result.currency !== 'string' || !/^[A-Z]{3}$/.test(result.currency) || typeof result.currencySymbol !== 'string' || !result.currencySymbol || !Number.isFinite(result.price) || result.price <= 0 || typeof result.formattedPrice !== 'string' || !result.formattedPrice || typeof result.quoteId !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(result.startDate)) throw new Error('Unable to verify your plan details. Please try again.');
       setQuote(result as Quote);
       navigate('review', validPlan);
     } catch (cause) {
@@ -218,7 +218,7 @@ export default function BillingFlow({ view, plan, navigate, onPlans, onSignIn, o
         ) : (
           <div className="py-7">
             <section aria-labelledby="review-plan-title" className="border-b border-zinc-200 pb-6">
-              <div className="flex flex-wrap items-start justify-between gap-4"><div><h3 id="review-plan-title" className="text-base font-semibold text-zinc-950">{activeQuote.plan === 'gold' ? 'Gold' : 'Platinum'} plan</h3><p className="mt-1 text-sm text-zinc-600">One month of access · pay once</p></div><p className="text-sm text-zinc-600">Estimated start date: <span className="font-semibold text-zinc-900">{new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${activeQuote.startDate}T00:00:00Z`))}</span></p></div>
+              <div className="flex flex-wrap items-start justify-between gap-4"><div><h3 id="review-plan-title" className="text-base font-semibold text-zinc-950">{activeQuote.plan === 'gold' ? 'Gold' : 'Platinum'} plan</h3><p className="mt-1 text-sm text-zinc-600">{activeQuote.durationDays} days of access · pay once</p></div><p className="text-sm text-zinc-600">Estimated start date: <span className="font-semibold text-zinc-900">{new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${activeQuote.startDate}T00:00:00Z`))}</span></p></div>
             </section>
             <section aria-labelledby="review-billing-title" className="border-b border-zinc-200 py-6"><div className="flex items-start justify-between gap-4"><div className="min-w-0"><h3 id="review-billing-title" className="text-sm font-semibold text-zinc-950">Billing details</h3><p className="mt-2 break-words text-sm text-zinc-700">{firstName.trim()} {lastName.trim()}</p><p className="mt-1 break-all text-sm text-zinc-600">{email}</p><p className="mt-1 break-words text-sm text-zinc-600">{selectedCountry?.mobile_code ?? ''} {phone}</p><p className="mt-1 break-words text-sm text-zinc-600">{[addressLine1, addressLine2, city, region, postalCode, selectedCountry?.country_name].map(value => value?.trim()).filter(Boolean).join(', ')}</p></div><button type="button" onClick={() => navigate('billing', validPlan)} className="shrink-0 text-sm font-semibold text-blue-800 hover:underline">Edit</button></div></section>
             <PaymentSummary quote={activeQuote} />
